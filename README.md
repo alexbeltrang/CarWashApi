@@ -1,5 +1,33 @@
 # CarWash API
 
+## Actualizar entrada en proceso
+
+Publicar API y escritorio coordinadamente. `POST /api/Turnos/{id}/entrada`
+usa sesion Bearer, `IdOperacion`, `Confirmar`, `IdCaja` y `RevisionEsperada`
+del resumen de la caja del turno. Devuelve `CajaResultadoOperacion` (HTTP 200).
+Los importes `Valor` y `ValorBaseComision` son cadenas invariantes, sin separador
+de miles y con hasta dos decimales. El ejemplo sintetico esta en `Carwash.API.http`.
+
+La operacion actualiza datos, tipo, servicios e importes en una sola transaccion,
+con auditoria antes/despues y avance de revision. Conserva placa, operario,
+porcentaje asignado, pagos y estados; recalcula la comision si cambia el dato
+financiero. Las bajas de servicios conservan su historial. Caja cerrada/en revision,
+turno finalizado/cancelado, nomina pagada, factura o comprobante entregado bloquean
+la actualizacion. Si hay pagos, solo se permiten cambios de contacto/datos sin
+modificar tipo, servicios ni importes. Se valida el catalogo del tipo seleccionado.
+Un comprobante de ingreso no entregado no bloquea la edicion: su consulta muestra
+los datos actuales del mismo turno. Las impresiones pendientes, en curso o inciertas
+si bloquean; las ya enviadas o fallidas se conservan como historial, sin reenvio
+automatico. La respuesta indica `requiereNuevaCopia` cuando existe comprobante;
+el escritorio avisa que el papel anterior no cambia y permite solicitar una nueva
+copia desde Comprobante y retiro. No se crean turnos ni cobros al actualizar.
+
+Un reintento conserva UUID y payload; consulta/reproduce la misma operacion,
+sin una segunda escritura. UUID reutilizado con otros datos devuelve
+`IDEMPOTENCY_CONFLICT`; revision obsoleta devuelve `STALE_SUMMARY` sin cambios.
+`PUT /api/Turnos/{id}/EnProceso` permanece bloqueado: no habilitarlo ni eliminar
+`CajaLegacyWrite` como solucion. No requiere migracion de esquema adicional.
+
 ## Impresora predeterminada de Windows
 
 La API usa la impresora predeterminada de Windows del usuario que ejecuta el

@@ -4,3 +4,32 @@ GET {{Carwash.API_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+
+### Actualizar entrada auditada (usar caja y revision consultadas en su resumen)
+@accessToken = REPLACE_WITH_LOCAL_SESSION
+POST {{Carwash.API_HostAddress}}/api/Turnos/10/entrada
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "idOperacion": "11111111-1111-1111-1111-111111111111",
+  "confirmar": true,
+  "idCaja": 50,
+  "revisionEsperada": 0,
+  "nombreCliente": "Cliente sintetico",
+  "numeroCelular": "2025550101",
+  "correoElectronico": "fixture@example.invalid",
+  "marca": "Marca sintetica",
+  "observaciones": "",
+  "idTipoVehiculo": 1,
+  "valor": "230",
+  "valorBaseComision": "180",
+  "idServicios": [2, 3]
+}
+
+### El escritor antiguo sigue bloqueado con 409 CLIENT_UPDATE_REQUIRED
+PUT {{Carwash.API_HostAddress}}/api/Turnos/10/EnProceso
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{}

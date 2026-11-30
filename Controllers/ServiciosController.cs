@@ -53,13 +53,11 @@ namespace Carwash.API.Controllers
                     where tus.IsDeleted == false && tus.IdTurno == idTurno
                     select new ServicioListaDTO
                     {
+                        IdTurnoServicio = tus.idTunoServicios,
                         idServicio = ser.idServicio,
                         Nombre = ser.Nombre
                     }
                 ).ToListAsync();
-
-                if (serviciosAdquiridos == null || serviciosAdquiridos.Count == 0)
-                    return NotFound();
 
                 return Ok(serviciosAdquiridos);
             }

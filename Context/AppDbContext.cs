@@ -36,6 +36,8 @@
         public DbSet<CajaCierre> CajaCierres { get; set; }
         public DbSet<CajaAuditoria> CajaAuditoria { get; set; }
         public DbSet<CajaOperacion> CajaOperaciones { get; set; }
+        public DbSet<ServicioCancelacion> ServicioCancelaciones { get; set; }
+        public DbSet<TurnoCancelacion> TurnoCancelaciones { get; set; }
 
         public AppDbContext(DbContextOptions<AppDbContext> options)
             : base(options)
@@ -80,6 +82,32 @@
                         property.SetValueConverter(nullableDateTimeConverter);
                 }
             }
+
+            var utcDateTimeConverter = new ValueConverter<DateTime, string>(
+                value => value.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                value => DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind).ToUniversalTime());
+            modelBuilder.Entity<ServicioCancelacion>(entity =>
+            {
+                entity.ToTable("ServicioCancelaciones");
+                entity.Property(row => row.FechaHoraCancelacionUtc)
+                    .HasConversion(utcDateTimeConverter)
+                    .HasColumnType("TEXT");
+                entity.HasIndex(row => new { row.FechaHoraCancelacionUtc, row.Id });
+            });
+            modelBuilder.Entity<TurnoCancelacion>(entity =>
+            {
+                entity.ToTable("TurnoCancelaciones");
+                entity.Property(row => row.Observacion).IsRequired();
+                entity.Property(row => row.SaldoPendienteAnulado)
+                    .HasConversion(decimalTextConverter)
+                    .HasColumnType("TEXT");
+                entity.Property(row => row.FechaHoraCancelacionUtc)
+                    .HasConversion(utcDateTimeConverter)
+                    .HasColumnType("TEXT");
+                entity.HasIndex(row => row.IdTurno).IsUnique();
+                entity.HasIndex(row => new { row.FechaHoraCancelacionUtc, row.Id });
+            });
 
             modelBuilder.Entity<FormaPago>().ToTable("FormaPago");
             modelBuilder.Entity<Empresa>().ToTable("Empresa", table => table.HasCheckConstraint("CK_Empresa_Unica", "Id = 1"));
@@ -150,6 +178,8 @@
                 .Select(entry => entry.Entity switch
                 {
                     TurnoServicios row => row.IdTurno,
+                    ServicioCancelacion row => row.IdTurno,
+                    TurnoCancelacion row => row.IdTurno,
                     EmailNotification row => row.IdTurno,
                     WhatsAppNotification row => row.IdTurno,
                     ComprobanteRetiro row => row.IdTurno,

@@ -88,7 +88,8 @@ namespace Carwash.API.Controllers
         public async Task<IActionResult> GetallActivos()
         {
             var data = await _context.Turnos
-                .Where(t => t.Estado == false)
+                .Where(t => t.Estado == false &&
+                    !_context.TurnoCancelaciones.Any(cancelled => cancelled.IdTurno == t.IdTurno))
                 .ToListAsync();
 
             return Ok(data);
@@ -196,12 +197,14 @@ namespace Carwash.API.Controllers
         [HttpGet("EnProcesoPorPlaca")]
         public async Task<IActionResult> EnProcesoPorPlaca([FromQuery] string placa)
         {
+            Response.Headers.CacheControl = "no-store";
             if (string.IsNullOrWhiteSpace(placa))
                 return BadRequest("La placa es obligatoria");
 
             var placaNormalizada = placa.Trim().ToUpper();
             var turno = await _context.Turnos
-                .Where(t => t.Placa.ToUpper() == placaNormalizada && t.Estado == false)
+                .Where(t => t.Placa.ToUpper() == placaNormalizada && t.Estado == false
+                    && !_context.TurnoCancelaciones.Any(cancelled => cancelled.IdTurno == t.IdTurno))
                 .OrderByDescending(t => t.FechaHoraIngreso)
                 .FirstOrDefaultAsync();
 
@@ -213,10 +216,19 @@ namespace Carwash.API.Controllers
                 .Select(s => s.idServicios)
                 .Distinct()
                 .ToListAsync();
+            var revisionCaja = turno.idCajaDiaria is > 0
+                ? await _context.CajaControl.AsNoTracking()
+                    .Where(control => control.IdCaja == turno.idCajaDiaria.Value)
+                    .Select(control => (long?)control.Revision)
+                    .SingleOrDefaultAsync() ?? 0
+                : 0;
 
             return Ok(new TurnoEnProcesoDto
             {
                 IdTurno = turno.IdTurno,
+                IdCaja = turno.idCajaDiaria ?? 0,
+                RevisionCaja = revisionCaja,
+                VersionTurno = TurnoEnProcesoVersion.Create(turno, servicios),
                 NumeroTurno = turno.NumeroTurno,
                 NombreCliente = turno.NombreCliente,
                 NumeroCelular = turno.NumeroCelular,
@@ -229,6 +241,22 @@ namespace Carwash.API.Controllers
                 ValorBaseComision = turno.ValorBaseComision,
                 IdServicios = servicios,
             });
+        }
+
+        [HttpPost("{id:int}/actualizacion-en-proceso")]
+        [Authorize]
+        public async Task<IActionResult> ActualizarTurnoEnProceso(
+            int id,
+            [FromBody] ActualizarTurnoEnProcesoCajaRequest request,
+            CancellationToken cancellationToken)
+        {
+            Response.Headers.CacheControl = "no-store";
+            try
+            {
+                var result = await _caja.ActualizarTurnoEnProcesoAsync(User, id, request, cancellationToken);
+                return Ok(result);
+            }
+            catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
         }
 
         [HttpPut("{id:int}/Operario")]
@@ -252,6 +280,9 @@ namespace Carwash.API.Controllers
                 return NotFound("Turno no encontrado");
             if (turno.Estado)
                 return Conflict("El turno ya no está en proceso");
+            if (await _context.TurnoCancelaciones.AnyAsync(
+                    cancelled => cancelled.IdTurno == id))
+                return Conflict("TURN_ALREADY_CANCELLED");
 
             var operario = await _context.Operarios
                 .FirstOrDefaultAsync(o => o.idOperario == request.IdOperario && !o.isDelete);
@@ -283,21 +314,72 @@ namespace Carwash.API.Controllers
             return NoContent();
         }
 
+        /// <summary>Confirma una actualizacion auditada de la entrada y sus servicios.</summary>
+        [HttpPost("{id:int}/entrada")]
+        [Authorize]
+        [ProducesResponseType(typeof(CajaResultadoOperacion), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(CajaErrorResponse), StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(typeof(CajaErrorResponse), StatusCodes.Status409Conflict)]
+        public async Task<ActionResult<CajaResultadoOperacion>> ActualizarEntrada(
+            int id, CajaEntradaRequest request, CancellationToken cancellationToken)
+        {
+            Response.Headers.CacheControl = "no-store";
+            try { return Ok(await _caja.ActualizarEntradaAsync(User, id, request, cancellationToken)); }
+            catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
+        }
+
         [HttpPut("{id:int}/EnProceso")]
         [CajaLegacyWrite]
-        public async Task<IActionResult> ActualizarEnProceso(int id, [FromBody] ActualizarTurnoEnProcesoRequest request)
+        public async Task<IActionResult> ActualizarEnProceso(
+            int id,
+            [FromBody] ActualizarTurnoEnProcesoRequest request,
+            CancellationToken cancellationToken = default)
         {
             var servicios = request.IdServicios.Distinct().ToList();
             if (servicios.Count == 0 || request.IdTipoVehiculo <= 0 || request.Valor < 0 || request.ValorBaseComision < 0)
                 return BadRequest("Datos del turno inválidos");
 
-            var turno = await _context.Turnos.FindAsync(id);
+            var turno = await _context.Turnos.FindAsync([id], cancellationToken);
             if (turno == null)
                 return NotFound();
             if (turno.Estado)
                 return Conflict("El turno ya no está en proceso");
 
-            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+            var existentes = await _context.TurnoServicios
+                .Where(service => service.IdTurno == id)
+                .ToListAsync(cancellationToken);
+            var removidos = existentes
+                .Where(service => !service.IsDeleted && !servicios.Contains(service.idServicios))
+                .ToList();
+
+            if (removidos.Count > 0)
+            {
+                if (await TurnoPaymentGuard.TienePagosAsync(_context, turno, cancellationToken))
+                    return Conflict("PAYMENT_EXISTS");
+
+                var idsRemovidos = removidos.Select(service => service.idServicios).Distinct().ToArray();
+                var nombresServicios = await _context.Servicios
+                    .AsNoTracking()
+                    .Where(service => idsRemovidos.Contains(service.idServicio))
+                    .ToDictionaryAsync(service => service.idServicio, service => service.Nombre, cancellationToken);
+                if (idsRemovidos.Any(serviceId => !nombresServicios.ContainsKey(serviceId)))
+                    return Conflict("SERVICE_NOT_FOUND");
+
+                var fechaCancelacionUtc = DateTime.UtcNow;
+                foreach (var relacion in removidos)
+                {
+                    _context.ServicioCancelaciones.Add(new ServicioCancelacion
+                    {
+                        IdTurnoServicio = relacion.idTunoServicios,
+                        IdTurno = turno.IdTurno,
+                        IdServicio = relacion.idServicios,
+                        NombreServicio = nombresServicios[relacion.idServicios],
+                        NumeroTurno = turno.NumeroTurno,
+                        FechaHoraCancelacionUtc = fechaCancelacionUtc
+                    });
+                }
+            }
 
             turno.NombreCliente = request.NombreCliente;
             turno.NumeroCelular = request.NumeroCelular;
@@ -307,16 +389,16 @@ namespace Carwash.API.Controllers
             turno.IdTipoVehiculo = request.IdTipoVehiculo;
             turno.Valor = request.Valor;
             turno.ValorBaseComision = request.ValorBaseComision;
+            turno.ValorComision = checked(request.ValorBaseComision * turno.PorcentajeComision / 100m);
 
-            var existentes = await _context.TurnoServicios.Where(s => s.IdTurno == id).ToListAsync();
             foreach (var relacion in existentes)
                 relacion.IsDeleted = !servicios.Contains(relacion.idServicios);
 
             foreach (var idServicio in servicios.Where(s => existentes.All(e => e.idServicios != s)))
                 _context.TurnoServicios.Add(new TurnoServicios { idServicios = idServicio, IdTurno = id, IsDeleted = false });
 
-            await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return NoContent();
         }
 
@@ -447,7 +529,8 @@ namespace Carwash.API.Controllers
                         on tur.idOperario equals ope.idOperario into operariosGroup
                     from ope in operariosGroup.DefaultIfEmpty() // LEFT JOIN
 
-                    where tur.Estado == false
+                    where tur.Estado == false &&
+                        !_context.TurnoCancelaciones.Any(cancelled => cancelled.IdTurno == tur.IdTurno)
                     orderby tur.FechaHoraIngreso ascending
 
                     select new

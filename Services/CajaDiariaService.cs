@@ -428,6 +428,8 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         bool permitirCreditoSinReceptora = false)
     {
         var turn = await database.Turnos.SingleOrDefaultAsync(row => row.IdTurno == identifier, token) ?? throw new CajaException(404, "NOT_FOUND");
+        if (await database.TurnoCancelaciones.AnyAsync(row => row.IdTurno == identifier, token))
+            throw new CajaException(409, "TURN_ALREADY_CANCELLED");
         var issues = new List<CajaFuenteInvalida>();
         var rawTurn = (await ReadRowsAsync("Turnos", ["IdTurno", "Valor", "ValorBaseComision"], transaction, token)).Single(row => Identifier(row, "IdTurno") == identifier);
         var total = Amount(SourceMoney(rawTurn, "Valor", issues, "Turnos", identifier, true));
@@ -733,6 +735,84 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         }, cancellationToken);
     }
 
+    public Task<CajaResultadoOperacion> ActualizarEntradaAsync(ClaimsPrincipal actor, int identifier,
+        CajaEntradaRequest request, CancellationToken cancellationToken = default)
+    {
+        var value = CajaValidacion.Dinero(request.Valor, true);
+        var commissionBase = CajaValidacion.Dinero(request.ValorBaseComision, true);
+        if (identifier <= 0 || request.IdTipoVehiculo <= 0 || request.IdServicios == null
+            || request.IdServicios.Length == 0 || request.IdServicios.Any(id => id <= 0)
+            || request.IdServicios.Distinct().Count() != request.IdServicios.Length)
+            throw new CajaException(400, "INVALID_COMMAND");
+        return ExecuteAsync(actor, new(request.IdOperacion, "ACTUALIZAR_ENTRADA", "turno:" + identifier,
+            new Dictionary<int, long> { [request.IdCaja] = request.RevisionEsperada }, Json(request), request.Confirmar), async token =>
+        {
+            var turn = await database.Turnos.SingleOrDefaultAsync(row => row.IdTurno == identifier, token)
+                ?? throw new CajaException(404, "NOT_FOUND");
+            if (turn.idCajaDiaria != request.IdCaja) throw new CajaException(409, "STALE_SUMMARY");
+            if (await database.TurnoCancelaciones.AnyAsync(row => row.IdTurno == identifier, token))
+                throw new CajaException(409, "TURN_ALREADY_CANCELLED");
+            if (turn.Estado || turn.FechaHoraFin.HasValue) throw new CajaException(409, "TURN_NOT_IN_PROCESS");
+            var receipt = await database.ComprobantesRetiro.AsNoTracking()
+                .SingleOrDefaultAsync(row => row.IdTurno == identifier, token);
+            var printJobs = await database.ImpresionesComprobante.AsNoTracking()
+                .Where(row => row.IdTurno == identifier).ToListAsync(token);
+            if (turn.PagadoNomina || await database.Facturas.AnyAsync(row => row.IdTurno == identifier, token)
+                || receipt?.EntregadoEn != null
+                || printJobs.Any(row => row.Estado is not ("SUBMITTED" or "FAILED")))
+                throw new CajaException(409, "DEPENDENCY_LOCKED");
+            if (!await database.TipoVehiculo.AnyAsync(row => row.IdTipoVehiculo == request.IdTipoVehiculo && !row.IsDelete, token))
+                throw new CajaException(400, "INVALID_COMMAND");
+            var selected = request.IdServicios.ToHashSet();
+            var catalog = await database.Servicios.Where(row => selected.Contains(row.idServicio) && !row.IsDelete)
+                .ToDictionaryAsync(row => row.idServicio, row => row.Nombre, token);
+            var prices = await database.PrecioServicioVehiculo.Where(row => row.IdTipoVehiculo == request.IdTipoVehiculo
+                && selected.Contains(row.idServicio)).Select(row => row.idServicio).ToListAsync(token);
+            if (catalog.Count != selected.Count || prices.Distinct().Count() != selected.Count)
+                throw new CajaException(400, "SERVICE_NOT_FOUND");
+            var relations = await database.TurnoServicios.Where(row => row.IdTurno == identifier).ToListAsync(token);
+            if (relations.GroupBy(row => row.idServicios).Any(group => group.Count() > 1))
+                throw new CajaException(503, "INVALID_SOURCE_DATA");
+            var active = relations.Where(row => !row.IsDeleted).Select(row => row.idServicios).ToHashSet();
+            var financialChange = turn.IdTipoVehiculo != request.IdTipoVehiculo || turn.Valor != value
+                || turn.ValorBaseComision != commissionBase || !active.SetEquals(selected);
+            if (financialChange && await TurnoPaymentGuard.TienePagosAsync(database, turn, token))
+                throw new CajaException(409, "PAYMENT_EXISTS");
+            if (turn.PorcentajeComision is < 0 or > 100) throw new CajaException(503, "INVALID_SOURCE_DATA");
+            var before = Json(new { turno = turn, idServicios = active.OrderBy(id => id).ToArray(),
+                comprobante = receipt, impresiones = printJobs.Select(row => row.SolicitudId).ToArray() });
+            var removed = relations.Where(row => !row.IsDeleted && !selected.Contains(row.idServicios)).ToArray();
+            var removedIds = removed.Select(row => row.idServicios).ToArray();
+            var names = await database.Servicios.Where(row => removedIds.Contains(row.idServicio))
+                .ToDictionaryAsync(row => row.idServicio, row => row.Nombre, token);
+            if (removedIds.Any(id => !names.ContainsKey(id))) throw new CajaException(503, "INVALID_SOURCE_DATA");
+            foreach (var relation in removed)
+                database.ServicioCancelaciones.Add(new ServicioCancelacion
+                {
+                    IdTurnoServicio = relation.idTunoServicios, IdTurno = identifier, IdServicio = relation.idServicios,
+                    NombreServicio = names[relation.idServicios], NumeroTurno = turn.NumeroTurno,
+                    FechaHoraCancelacionUtc = clock.GetUtcNow().UtcDateTime
+                });
+            turn.NombreCliente = request.NombreCliente;
+            turn.NumeroCelular = request.NumeroCelular;
+            turn.CorreoElectronico = request.CorreoElectronico;
+            turn.Marca = request.Marca;
+            turn.Observaciones = request.Observaciones;
+            turn.IdTipoVehiculo = request.IdTipoVehiculo;
+            turn.Valor = value;
+            turn.ValorBaseComision = commissionBase;
+            if (financialChange) turn.ValorComision = checked(commissionBase * turn.PorcentajeComision / 100m);
+            foreach (var relation in relations) relation.IsDeleted = !selected.Contains(relation.idServicios);
+            foreach (var id in selected.Where(id => relations.All(row => row.idServicios != id)))
+                database.TurnoServicios.Add(new TurnoServicios { IdTurno = identifier, idServicios = id, IsDeleted = false });
+            var result = Json(new { idTurno = identifier, idCaja = request.IdCaja,
+                requiereNuevaCopia = receipt != null });
+            return new CajaEfecto(200, result, result, before,
+                Json(new { turno = turn, idServicios = selected.OrderBy(id => id).ToArray(),
+                    comprobante = receipt, impresiones = printJobs.Select(row => row.SolicitudId).ToArray() }));
+        }, cancellationToken);
+    }
+
     public async Task ActualizarDatosTurnoAsync(ClaimsPrincipal actor, int identifier, JsonElement payload, CancellationToken cancellationToken = default)
     {
         await AuthorizeAsync(actor, false, cancellationToken);
@@ -775,6 +855,146 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             current.Observaciones = Merge(incoming.Observaciones, current.Observaciones);
             var ids = JsonSerializer.SerializeToElement(new { idTurno = identifier });
             return new CajaEfecto(200, ids, ids, JsonSerializer.SerializeToElement(new { }), JsonSerializer.SerializeToElement(new { }));
+        }, cancellationToken);
+    }
+
+    public Task<CajaResultadoOperacion> ActualizarTurnoEnProcesoAsync(
+        ClaimsPrincipal actor,
+        int identifier,
+        ActualizarTurnoEnProcesoCajaRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (identifier <= 0 || request.IdOperacion == Guid.Empty || !request.Confirmar
+            || request.IdCaja <= 0 || request.RevisionEsperada < 0
+            || string.IsNullOrWhiteSpace(request.VersionTurnoEsperada)
+            || request.VersionTurnoEsperada.Length != 64
+            || request.IdServicios is null || request.IdServicios.Count == 0
+            || request.IdTipoVehiculo <= 0 || request.Valor < 0 || request.ValorBaseComision < 0)
+            throw new CajaException(400, "INVALID_COMMAND");
+
+        var serviceIds = request.IdServicios.Distinct().Order().ToArray();
+        return ExecuteAsync(actor, new CajaEscritura(
+            request.IdOperacion,
+            "ACTUALIZAR_TURNO_EN_PROCESO",
+            "turno:" + identifier.ToString(CultureInfo.InvariantCulture),
+            new Dictionary<int, long> { [request.IdCaja] = request.RevisionEsperada },
+            Json(request),
+            request.Confirmar), async token =>
+        {
+            var turn = await database.Turnos.SingleOrDefaultAsync(row => row.IdTurno == identifier, token)
+                ?? throw new CajaException(404, "NOT_FOUND");
+            if (turn.idCajaDiaria != request.IdCaja) throw new CajaException(409, "STALE_SUMMARY");
+            if (turn.Estado) throw new CajaException(409, "TURN_NOT_IN_PROCESS");
+            if (await database.TurnoCancelaciones.AnyAsync(row => row.IdTurno == identifier, token))
+                throw new CajaException(409, "TURN_ALREADY_CANCELLED");
+
+            var relations = await database.TurnoServicios
+                .Where(row => row.IdTurno == identifier)
+                .ToListAsync(token);
+            var currentServiceIds = relations.Where(row => !row.IsDeleted).Select(row => row.idServicios).Distinct().ToArray();
+            if (!string.Equals(
+                    TurnoEnProcesoVersion.Create(turn, currentServiceIds),
+                    request.VersionTurnoEsperada,
+                    StringComparison.Ordinal))
+                throw new CajaException(409, "STALE_TURN");
+
+            if (!await database.TipoVehiculo.AnyAsync(
+                    row => row.IdTipoVehiculo == request.IdTipoVehiculo && !row.IsDelete, token))
+                throw new CajaException(409, "SERVICE_NOT_AVAILABLE");
+
+            var configuredServiceIds = await (
+                from price in database.PrecioServicioVehiculo
+                join service in database.Servicios on price.idServicio equals service.idServicio
+                where price.IdTipoVehiculo == request.IdTipoVehiculo
+                    && serviceIds.Contains(price.idServicio)
+                    && !service.IsDelete
+                select price.idServicio)
+                .Distinct()
+                .ToListAsync(token);
+            if (!configuredServiceIds.Order().SequenceEqual(serviceIds))
+                throw new CajaException(409, "SERVICE_NOT_AVAILABLE");
+
+            var selected = serviceIds.ToHashSet();
+            var removedRelations = relations
+                .Where(row => !row.IsDeleted && !selected.Contains(row.idServicios))
+                .ToList();
+            if (removedRelations.Count > 0)
+            {
+                if (await TurnoPaymentGuard.TienePagosAsync(database, turn, token))
+                    throw new CajaException(409, "PAYMENT_EXISTS");
+
+                var removedIds = removedRelations.Select(row => row.idServicios).Distinct().ToArray();
+                var serviceNames = await database.Servicios.AsNoTracking()
+                    .Where(row => removedIds.Contains(row.idServicio))
+                    .ToDictionaryAsync(row => row.idServicio, row => row.Nombre, token);
+                if (removedIds.Any(serviceId => !serviceNames.ContainsKey(serviceId)))
+                    throw new CajaException(409, "SERVICE_NOT_AVAILABLE");
+
+                var cancelledAt = clock.GetUtcNow().UtcDateTime;
+                foreach (var relation in removedRelations)
+                {
+                    database.ServicioCancelaciones.Add(new ServicioCancelacion
+                    {
+                        IdTurnoServicio = relation.idTunoServicios,
+                        IdTurno = identifier,
+                        IdServicio = relation.idServicios,
+                        NombreServicio = serviceNames[relation.idServicios],
+                        NumeroTurno = turn.NumeroTurno,
+                        FechaHoraCancelacionUtc = cancelledAt
+                    });
+                }
+            }
+
+            var before = Json(new
+            {
+                idTurno = identifier,
+                turn.NombreCliente,
+                turn.NumeroCelular,
+                turn.CorreoElectronico,
+                turn.Marca,
+                turn.Observaciones,
+                turn.IdTipoVehiculo,
+                turn.Valor,
+                turn.ValorBaseComision,
+                turn.ValorComision,
+                idServicios = currentServiceIds.Order().ToArray()
+            });
+
+            turn.NombreCliente = request.NombreCliente;
+            turn.NumeroCelular = request.NumeroCelular;
+            turn.CorreoElectronico = request.CorreoElectronico;
+            turn.Marca = request.Marca;
+            turn.Observaciones = request.Observaciones;
+            turn.IdTipoVehiculo = request.IdTipoVehiculo;
+            turn.Valor = request.Valor;
+            turn.ValorBaseComision = request.ValorBaseComision;
+            turn.ValorComision = checked(request.ValorBaseComision * turn.PorcentajeComision / 100m);
+
+            foreach (var relation in relations)
+                relation.IsDeleted = !selected.Contains(relation.idServicios);
+            foreach (var serviceId in serviceIds.Where(serviceId => relations.All(row => row.idServicios != serviceId)))
+                database.TurnoServicios.Add(new TurnoServicios { IdTurno = identifier, idServicios = serviceId });
+
+            var after = Json(new
+            {
+                idTurno = identifier,
+                turn.NombreCliente,
+                turn.NumeroCelular,
+                turn.CorreoElectronico,
+                turn.Marca,
+                turn.Observaciones,
+                turn.IdTipoVehiculo,
+                turn.Valor,
+                turn.ValorBaseComision,
+                turn.ValorComision,
+                idServicios = serviceIds
+            });
+            return new CajaEfecto(
+                200,
+                Json(new { idTurno = identifier, idCaja = request.IdCaja }),
+                Json(new { idTurno = identifier, idCaja = request.IdCaja }),
+                before,
+                after);
         }, cancellationToken);
     }
 

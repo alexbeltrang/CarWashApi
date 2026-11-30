@@ -121,6 +121,17 @@ using (var scope = app.Services.CreateScope())
         );
         CREATE INDEX IF NOT EXISTS IX_ImpresionesComprobante_IdTurno_CreadoEn
             ON ImpresionesComprobante (IdTurno, CreadoEn);
+        CREATE TABLE IF NOT EXISTS ServicioCancelaciones (
+            Id INTEGER NOT NULL CONSTRAINT PK_ServicioCancelaciones PRIMARY KEY AUTOINCREMENT,
+            IdTurnoServicio INTEGER NOT NULL,
+            IdTurno INTEGER NOT NULL,
+            IdServicio INTEGER NOT NULL,
+            NombreServicio TEXT NOT NULL,
+            NumeroTurno TEXT NULL,
+            FechaHoraCancelacionUtc TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS IX_ServicioCancelaciones_FechaHoraCancelacionUtc_Id
+            ON ServicioCancelaciones (FechaHoraCancelacionUtc, Id);
         CREATE TABLE IF NOT EXISTS Empresa (
             Id INTEGER NOT NULL CONSTRAINT PK_Empresa PRIMARY KEY CHECK (Id = 1),
             DatosJson TEXT NOT NULL,
@@ -143,6 +154,19 @@ using (var scope = app.Services.CreateScope())
         );
         CREATE UNIQUE INDEX IF NOT EXISTS IX_Facturas_IdTurno ON Facturas (IdTurno);
         CREATE UNIQUE INDEX IF NOT EXISTS IX_Facturas_Prefijo_Numero ON Facturas (Prefijo, Numero);
+        CREATE TABLE IF NOT EXISTS TurnoCancelaciones (
+            Id INTEGER NOT NULL CONSTRAINT PK_TurnoCancelaciones PRIMARY KEY AUTOINCREMENT,
+            IdTurno INTEGER NOT NULL,
+            NumeroTurno TEXT NULL,
+            Observacion TEXT NOT NULL DEFAULT '',
+            ServiciosJson TEXT NOT NULL,
+            SaldoPendienteAnulado TEXT NOT NULL,
+            FechaHoraCancelacionUtc TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_TurnoCancelaciones_IdTurno
+            ON TurnoCancelaciones (IdTurno);
+        CREATE INDEX IF NOT EXISTS IX_TurnoCancelaciones_FechaHoraCancelacionUtc_Id
+            ON TurnoCancelaciones (FechaHoraCancelacionUtc, Id);
         """);
     using var command = db.Database.GetDbConnection().CreateCommand();
     command.CommandText = "PRAGMA table_info(Turnos)";
@@ -155,6 +179,15 @@ using (var scope = app.Services.CreateScope())
     }
     if (!hasEmailColumn)
         db.Database.ExecuteSqlRaw("ALTER TABLE Turnos ADD COLUMN CorreoElectronico TEXT NULL");
+    command.CommandText = "PRAGMA table_info(TurnoCancelaciones)";
+    var hasCancellationObservationColumn = false;
+    using (var reader = command.ExecuteReader())
+    {
+        while (reader.Read())
+            hasCancellationObservationColumn |= string.Equals(reader.GetString(1), "Observacion", StringComparison.OrdinalIgnoreCase);
+    }
+    if (!hasCancellationObservationColumn)
+        db.Database.ExecuteSqlRaw("ALTER TABLE TurnoCancelaciones ADD COLUMN Observacion TEXT NOT NULL DEFAULT ''");
     db.Database.CloseConnection();
     var cajaDiagnostics = await scope.ServiceProvider.GetRequiredService<CajaSchemaInitializer>().InitializeAsync();
     foreach (var diagnostic in cajaDiagnostics)

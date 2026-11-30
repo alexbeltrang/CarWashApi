@@ -22,6 +22,11 @@ public sealed record CajaValeRequest(Guid IdOperacion, bool Confirmar, long Revi
     string Importe, int IdFormaPagoSalida, int IdOperario, string Motivo);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CajaOperarioRequest(Guid IdOperacion, bool Confirmar, int IdCaja, long RevisionEsperada, int? IdOperario, bool Liberar);
+/// <summary>Actualiza datos y servicios de un ingreso en proceso con revision de caja e idempotencia.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CajaEntradaRequest(Guid IdOperacion, bool Confirmar, int IdCaja, long RevisionEsperada,
+    string? NombreCliente, string? NumeroCelular, string? CorreoElectronico, string? Marca, string? Observaciones,
+    int IdTipoVehiculo, string Valor, string ValorBaseComision, int[] IdServicios);
 public sealed record CajaSaldoResponse(int IdTurno, string SaldoPendiente, bool Finalizado, bool Pagado, int IdCajaOrigen);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CajaCorreccionCobroRequest(Guid IdOperacion, bool Confirmar, long RevisionEsperada,
