@@ -297,16 +297,20 @@ namespace Carwash.API.Controllers
             if (ocupado)
                 return Conflict("El operario está ocupado en otro turno");
 
-            // Misma regla que el WinForm: se requiere comisión válida para el día actual.
-            var diaSemana = (int)DateTime.Now.DayOfWeek;
-            var comision = await _context.OperarioComisiones
-                .FirstOrDefaultAsync(c => c.DiaSemana == diaSemana && c.idOperario == request.IdOperario);
-            if (comision == null || comision.Porcentaje <= 0)
-                return Conflict("El operario no tiene comisión válida para el día actual");
+            // La comisión corresponde a la fecha del servicio, no al momento de asignarlo.
+            var fechaAsignacion = DateTime.Now;
+            var fechaServicio = turno.FechaHoraIngreso.Date;
+            var reglas = await _context.OperarioComisiones
+                .Where(c => c.idOperario == request.IdOperario)
+                .ToListAsync();
+            var comisionesAplicables = OperarioComisionResolver.Aplicables(reglas, fechaServicio);
+            if (comisionesAplicables.Count != 1
+                || comisionesAplicables[0].Porcentaje is <= 0 or > 100)
+                return Conflict("El operario no tiene comisión válida para el día del servicio");
 
             turno.idOperario = request.IdOperario;
-            turno.PorcentajeComision = comision.Porcentaje;
-            turno.FechaHoraAsignacionOperario = DateTime.Now;
+            turno.PorcentajeComision = comisionesAplicables[0].Porcentaje;
+            turno.FechaHoraAsignacionOperario = fechaAsignacion;
             turno.OperadorOcupado = true;
 
             await _context.SaveChangesAsync();
@@ -644,19 +648,38 @@ namespace Carwash.API.Controllers
                         t.PagadoNomina == false &&
                         t.FechaHoraIngreso >= inicio &&
                         t.FechaHoraIngreso < fin)
-                    .Select(t => new
-                    {
-                        t.idOperario,
-                        t.FechaHoraIngreso,
-                        ValorServicio = t.ValorBaseComision
-                    })
                     .ToListAsync();
 
-                var resultado = data.Select(x => new
+                var necesitaReparacion = data.Any(turno => turno.PorcentajeComision <= 0);
+                var comisiones = necesitaReparacion
+                    ? await _context.OperarioComisiones.Where(c => c.idOperario == idOperario).ToListAsync()
+                    : new List<OperarioComisiones>();
+                var reparado = false;
+                foreach (var turno in data)
                 {
-                    x.idOperario,
-                    FechaHoraIngreso = x.FechaHoraIngreso.ToString("yyyy-MM-dd HH:mm"),
-                    x.ValorServicio
+                    if (turno.PorcentajeComision <= 0)
+                    {
+                        var aplicables = OperarioComisionResolver.Aplicables(comisiones, turno.FechaHoraIngreso.Date);
+                        if (aplicables.Count != 1 || aplicables[0].Porcentaje is <= 0 or > 100)
+                            return Conflict($"El turno {turno.IdTurno} no tiene una comisión semanal válida para el día de su servicio.");
+                        turno.PorcentajeComision = aplicables[0].Porcentaje;
+                        reparado = true;
+                    }
+
+                    if (turno.PorcentajeComision > 100)
+                        return Conflict($"El turno {turno.IdTurno} tiene un porcentaje de comisión inválido.");
+                }
+
+                if (reparado)
+                    await _context.SaveChangesAsync();
+
+                var resultado = data.Select(turno => new
+                {
+                    turno.IdTurno,
+                    turno.idOperario,
+                    FechaHoraIngreso = turno.FechaHoraIngreso.ToString("yyyy-MM-dd HH:mm"),
+                    ValorServicio = turno.ValorBaseComision,
+                    turno.PorcentajeComision
                 }).ToList();
 
                 return Ok(resultado);

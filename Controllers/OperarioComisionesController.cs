@@ -1,5 +1,7 @@
 ﻿using Carwash.API.Context;
 using Carwash.API.Modelos;
+using Carwash.API.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -32,7 +34,7 @@ namespace Carwash.API.Controllers
             {
                 var operarioComision = await _context.OperarioComisiones
                     .Where(c => c.DiaSemana == numeroDia && c.idOperario == idOperario)
-                    .FirstOrDefaultAsync();
+                    .SingleOrDefaultAsync();
 
                 if (operarioComision == null)
                     return NotFound();
@@ -68,8 +70,16 @@ namespace Carwash.API.Controllers
 
         // POST: api/OperarioComisiones
         [HttpPost]
+        [Authorize(Policy = AdministradorAuthorizationHandler.PolicyName)]
         public async Task<IActionResult> Create([FromBody] OperarioComisiones operarioComision)
         {
+            var validation = Validar(operarioComision);
+            if (validation != null)
+                return BadRequest(validation);
+            if (await _context.OperarioComisiones.AnyAsync(row =>
+                row.idOperario == operarioComision.idOperario && row.DiaSemana == operarioComision.DiaSemana))
+                return Conflict("El operario ya tiene una comision para ese dia.");
+
             _context.OperarioComisiones.Add(operarioComision);
             await _context.SaveChangesAsync();
 
@@ -78,10 +88,18 @@ namespace Carwash.API.Controllers
 
         // PUT: api/OperarioComisiones/5
         [HttpPut("ActualizarOperarioComision/{id}")]
+        [Authorize(Policy = AdministradorAuthorizationHandler.PolicyName)]
         public async Task<IActionResult> Update(int id, [FromBody] OperarioComisiones operarioComision)
         {
             if (id != operarioComision.IdOperarioComision)
                 return BadRequest();
+            var validation = Validar(operarioComision);
+            if (validation != null)
+                return BadRequest(validation);
+            if (await _context.OperarioComisiones.AnyAsync(row =>
+                row.IdOperarioComision != id && row.idOperario == operarioComision.idOperario
+                && row.DiaSemana == operarioComision.DiaSemana))
+                return Conflict("El operario ya tiene una comision para ese dia.");
 
             _context.Entry(operarioComision).State = EntityState.Modified;
 
@@ -90,9 +108,18 @@ namespace Carwash.API.Controllers
             return NoContent();
         }
 
+        private static string? Validar(OperarioComisiones operarioComision)
+        {
+            if (operarioComision.DiaSemana is < 0 or > 6)
+                return "El dia de semana debe estar entre domingo (0) y sabado (6).";
+            if (operarioComision.Porcentaje is <= 0 or > 100)
+                return "El porcentaje debe ser mayor que 0 y menor o igual que 100.";
+            return null;
+        }
 
         // DELETE: api/OperarioComisiones/5
         [HttpDelete("{id}")]
+        [Authorize(Policy = AdministradorAuthorizationHandler.PolicyName)]
         public async Task<IActionResult> Delete(int id)
         {
             var operarioComision = await _context.OperarioComisiones.FindAsync(id);

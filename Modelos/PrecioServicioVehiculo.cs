@@ -7,6 +7,7 @@ namespace Carwash.API.Modelos
     public class PrecioServicioVehiculo
     {
         [Key]
+        [Column("IdServicioVehiculo ")]
         public int IdServicioVehiculo { get; set; }
         public int idServicio { get; set; }
         public int IdTipoVehiculo { get; set; }

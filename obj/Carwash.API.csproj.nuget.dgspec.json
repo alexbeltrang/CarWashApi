@@ -61,6 +61,10 @@
               "target": "Package",
               "version": "[9.0.14, )"
             },
+            "SQLitePCLRaw.lib.e_sqlite3": {
+              "target": "Package",
+              "version": "[3.53.4.1-pre1, )"
+            },
             "Swashbuckle.AspNetCore": {
               "target": "Package",
               "version": "[10.1.7, )"

@@ -492,12 +492,16 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
                 if (request.IdOperario is not > 0 || !await database.Operarios.AnyAsync(row => row.idOperario == request.IdOperario && !row.isDelete, token)
                     || await database.Turnos.AnyAsync(row => row.IdTurno != identifier && row.idOperario == request.IdOperario && row.OperadorOcupado == true, token))
                     throw new CajaException(409, "INVALID_COMMAND");
-                var day = (int)LocalNow().DayOfWeek;
-                var rules = await database.Set<OperarioComisiones>().Where(row => row.idOperario == request.IdOperario && row.DiaSemana == day).ToListAsync(token);
-                if (rules.Count != 1 || rules[0].Porcentaje is <= 0 or > 100) throw new CajaException(409, "INVALID_SOURCE_DATA");
+                var assignedAt = LocalNow();
+                var rules = await database.Set<OperarioComisiones>()
+                    .Where(row => row.idOperario == request.IdOperario)
+                    .ToListAsync(token);
+                var applicableRules = OperarioComisionResolver.Aplicables(rules, turn.FechaHoraIngreso.Date);
+                if (applicableRules.Count != 1 || applicableRules[0].Porcentaje is <= 0 or > 100)
+                    throw new CajaException(409, "INVALID_SOURCE_DATA");
                 turn.idOperario = request.IdOperario;
-                turn.PorcentajeComision = rules[0].Porcentaje;
-                turn.FechaHoraAsignacionOperario = LocalNow();
+                turn.PorcentajeComision = applicableRules[0].Porcentaje;
+                turn.FechaHoraAsignacionOperario = assignedAt;
                 turn.OperadorOcupado = true;
             }
             var result = Json(new { idTurno = identifier, idCaja = request.IdCaja, turn.idOperario, turn.OperadorOcupado, turn.PorcentajeComision });

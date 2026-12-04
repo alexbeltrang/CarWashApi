@@ -53,6 +53,7 @@ builder.Services.AddHostedService<ReceiptPrintWorker>();
 builder.Services.AddScoped<IEmailClient, SmtpEmailClient>();
 builder.Services.AddScoped<ReporteVentasService>();
 builder.Services.AddScoped<CajaSchemaInitializer>();
+builder.Services.AddScoped<OperarioComisionesSchemaInitializer>();
 builder.Services.AddScoped<CajaDiariaService>();
 
 // SQLite
@@ -69,6 +70,7 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await scope.ServiceProvider.GetRequiredService<OperarioComisionesSchemaInitializer>().InitializeAsync();
     db.Database.ExecuteSqlRaw("""
         CREATE TABLE IF NOT EXISTS WhatsAppNotifications (
             Id INTEGER NOT NULL CONSTRAINT PK_WhatsAppNotifications PRIMARY KEY AUTOINCREMENT,
@@ -143,6 +145,11 @@ using (var scope = app.Services.CreateScope())
             Revision INTEGER NOT NULL,
             SiguienteNumero INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ConfiguracionNomina (
+            Id INTEGER NOT NULL CONSTRAINT PK_ConfiguracionNomina PRIMARY KEY CHECK (Id = 1),
+            AplicarAjusteInasistencia INTEGER NOT NULL DEFAULT 1,
+            PorcentajeInasistenciaNoAutorizada TEXT NOT NULL DEFAULT '35'
+        );
         CREATE TABLE IF NOT EXISTS Facturas (
             Id TEXT NOT NULL CONSTRAINT PK_Facturas PRIMARY KEY,
             IdTurno INTEGER NOT NULL,
@@ -167,6 +174,23 @@ using (var scope = app.Services.CreateScope())
             ON TurnoCancelaciones (IdTurno);
         CREATE INDEX IF NOT EXISTS IX_TurnoCancelaciones_FechaHoraCancelacionUtc_Id
             ON TurnoCancelaciones (FechaHoraCancelacionUtc, Id);
+        """);
+    db.Database.OpenConnection();
+    var hasAbsenceSetting = false;
+    using (var configurationCommand = db.Database.GetDbConnection().CreateCommand())
+    {
+        configurationCommand.CommandText = "PRAGMA table_info(ConfiguracionNomina)";
+        using var reader = configurationCommand.ExecuteReader();
+        while (reader.Read())
+            hasAbsenceSetting |= string.Equals(reader.GetString(1), "AplicarAjusteInasistencia", StringComparison.OrdinalIgnoreCase);
+    }
+    db.Database.CloseConnection();
+    if (!hasAbsenceSetting)
+        db.Database.ExecuteSqlRaw("ALTER TABLE ConfiguracionNomina ADD COLUMN AplicarAjusteInasistencia INTEGER NOT NULL DEFAULT 1");
+    db.Database.ExecuteSqlRaw("""
+        INSERT OR IGNORE INTO ConfiguracionNomina
+            (Id, AplicarAjusteInasistencia, PorcentajeInasistenciaNoAutorizada)
+        VALUES (1, 1, '35')
         """);
     using var command = db.Database.GetDbConnection().CreateCommand();
     command.CommandText = "PRAGMA table_info(Turnos)";

@@ -49,6 +49,8 @@ namespace Carwash.API.Controllers
         [HttpPost("RegistrarAsistenciaOperario")]
         public async Task<IActionResult> Create([FromBody] AsistenciaOperario asistencia)
         {
+            if (asistencia == null || asistencia.idOperario <= 0)
+                return BadRequest("Debe seleccionar un operario.");
 
             _context.AsistenciaOperario.Add(asistencia);
             await _context.SaveChangesAsync();

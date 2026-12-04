@@ -70,7 +70,7 @@
 
             var nullableDateTimeConverter = new ValueConverter<DateTime?, string?>(
                 v => v.HasValue ? v.Value.ToString("yyyy-MM-dd HH:mm:ss.fff") : null,
-                v => v != null ? DateTime.Parse(v) : (DateTime?)null);
+                v => ParseNullableDateTime(v));
 
             foreach (var entityType in modelBuilder.Model.GetEntityTypes())
             {
@@ -110,6 +110,9 @@
             });
 
             modelBuilder.Entity<FormaPago>().ToTable("FormaPago");
+            modelBuilder.Entity<OperarioComisiones>()
+                .HasIndex(row => new { row.idOperario, row.DiaSemana })
+                .IsUnique();
             modelBuilder.Entity<Empresa>().ToTable("Empresa", table => table.HasCheckConstraint("CK_Empresa_Unica", "Id = 1"));
             modelBuilder.Entity<ConfiguracionFacturacion>().ToTable("ConfiguracionFacturacion",
                 table => table.HasCheckConstraint("CK_Facturacion_Unica", "Id = 1"));
@@ -159,6 +162,9 @@
 
             base.OnModelCreating(modelBuilder);
         }
+
+        private static DateTime? ParseNullableDateTime(string? value) =>
+            string.IsNullOrWhiteSpace(value) ? null : DateTime.Parse(value);
 
         public override int SaveChanges(bool acceptAllChangesOnSuccess)
         {
