@@ -273,3 +273,4 @@ C:\Users\hbeltran\AppData\Local\Temp\CarWashQrTipRegressionTests\Carwash.API.dep
 C:\Users\hbeltran\AppData\Local\Temp\CarWashQrTipRegressionTests\Carwash.API.runtimeconfig.json
 C:\Users\hbeltran\AppData\Local\Temp\CarWashQrTipRegressionTests\Carwash.API.dll
 C:\Users\hbeltran\AppData\Local\Temp\CarWashQrTipRegressionTests\Carwash.API.pdb
+D:\WorkGitHub\CarWashApi\obj\Release\net9.0\staticwebassets.upToDateCheck.txt
