@@ -27,6 +27,7 @@
         public DbSet<AsistenciaOperario> AsistenciaOperario { get; set; }
         public DbSet<WhatsAppNotification> WhatsAppNotifications { get; set; }
         public DbSet<EmailNotification> EmailNotifications { get; set; }
+        public DbSet<PlantillaWhatsAppManual> PlantillasWhatsAppManual { get; set; }
         public DbSet<ComprobanteRetiro> ComprobantesRetiro { get; set; }
         public DbSet<ImpresionComprobante> ImpresionesComprobante { get; set; }
         public DbSet<Empresa> Empresas { get; set; }
@@ -121,6 +122,13 @@
             modelBuilder.Entity<WhatsAppNotification>()
                 .HasIndex(notification => notification.IdTurno)
                 .IsUnique();
+            modelBuilder.Entity<PlantillaWhatsAppManual>(entity =>
+            {
+                entity.ToTable("PlantillasWhatsAppManual");
+                entity.HasIndex(row => row.Tipo).IsUnique();
+                entity.Property(row => row.Tipo).IsRequired();
+                entity.Property(row => row.Contenido).IsRequired();
+            });
             modelBuilder.Entity<EmailNotification>()
                 .HasIndex(notification => notification.IdTurno)
                 .IsUnique();

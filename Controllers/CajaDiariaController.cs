@@ -99,6 +99,18 @@
             catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
         }
 
+        [HttpPost("{id:int}/propinas")]
+        public async Task<IActionResult> PropinaQr(int id, CajaPropinaRequest request, CancellationToken cancellationToken)
+        {
+            Response.Headers.CacheControl = "no-store";
+            try
+            {
+                var result = await _caja.PropinaQrAsync(User, id, request, cancellationToken);
+                return CreatedAtAction(nameof(Operacion), new { id = result.IdOperacion }, result);
+            }
+            catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
+        }
+
         [HttpGet("{id:int}/resumen")]
         public async Task<IActionResult> Resumen(int id, CancellationToken cancellationToken)
         {

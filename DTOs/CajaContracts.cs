@@ -21,6 +21,9 @@ public sealed record CajaGastoRequest(Guid IdOperacion, bool Confirmar, long Rev
 public sealed record CajaValeRequest(Guid IdOperacion, bool Confirmar, long RevisionEsperada,
     string Importe, int IdFormaPagoSalida, int IdOperario, string Motivo);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CajaPropinaRequest(Guid IdOperacion, bool Confirmar, long RevisionEsperada,
+    string Importe, int IdOperario, string Observaciones);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CajaOperarioRequest(Guid IdOperacion, bool Confirmar, int IdCaja, long RevisionEsperada, int? IdOperario, bool Liberar);
 /// <summary>Actualiza datos y servicios de un ingreso en proceso con revision de caja e idempotencia.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -45,6 +48,7 @@ public sealed record CajaFuenteInvalida(string Fuente, int? Id, string Codigo);
 public sealed record CajaMedioResponse(int IdFormaPago, string Nombre, string Categoria);
 public sealed record CajaMovimientoResponse(int Id, int IdTurno, int? IdCaja, DateTimeOffset? Fecha,
     string? Importe, int IdFormaPago, string? Categoria, string? Naturaleza);
+public sealed record CajaPropinaResponse(int Id, int IdCaja, int IdOperario, DateTimeOffset? Fecha, string? Importe);
 public sealed record CajaSalidaResponse(int Id, int IdCaja, DateTimeOffset? Fecha, string? Importe,
     int? IdFormaPagoSalida, string? Categoria, bool? DesembolsoConfirmado);
 public sealed record CajaConciliacionTotalFinalResponse(string? TotalFinalDeclarado, string? EfectivoProyectado,
@@ -56,6 +60,7 @@ public sealed record CajaFuentesResponse(int IdCaja, string Estado, long Revisio
     IReadOnlyList<CajaSalidaResponse> Vales, IReadOnlyList<CajaFuenteInvalida> FuentesInvalidas,
     string? CreditoPendiente = null, IReadOnlyList<string>? DiscrepanciasAcumulados = null)
 {
+    public IReadOnlyList<CajaPropinaResponse> Propinas { get; init; } = Array.Empty<CajaPropinaResponse>();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CajaConciliacionTotalFinalResponse? ConciliacionTotalFinal { get; init; }
     [JsonIgnore]
@@ -68,6 +73,8 @@ public sealed record CajaResumenResponse(int IdCaja, string Estado, long Revisio
     IReadOnlyList<CajaImporteMedioResponse> ValesPorMedio, string EfectivoEsperado,
     IReadOnlyList<string> DiscrepanciasAcumulados, IReadOnlyList<CajaFuenteInvalida> FuentesInvalidas, bool PuedeCerrar)
 {
+    public string PropinasTransferencia { get; init; } = "0";
+    public string PropinasEntregadasEfectivo { get; init; } = "0";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CajaConciliacionTotalFinalResponse? ConciliacionTotalFinal { get; init; }
 }
@@ -84,7 +91,16 @@ public sealed record CajaPaginaResponse<T>(IReadOnlyList<T> Items, int Pagina, i
     IReadOnlyList<CajaFuenteInvalida>? FuentesInvalidas = null);
 public sealed record CajaSnapshotResponse(int SnapshotVersion, CajaResumenResponse Resumen,
     CajaFuentesResponse Detalle, int ConfirmadoPorId, string Responsable, DateTimeOffset ConfirmadoEnUtc,
-    string EfectivoContado, string Diferencia, string? JustificacionDiferencia, string? MotivoRevision = null);
+    string EfectivoContado, string Diferencia, string? JustificacionDiferencia, string? MotivoRevision = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CajaReporteAutolavadoResponse? ReporteAutolavado { get; init; }
+}
+public sealed record CajaReporteAutolavadoResponse(IReadOnlyList<CajaImporteMedioResponse> PagosPorMedio,
+    string ProducidoTotal, string ComisionesTotal, string GastosTotal, string ValesTotal,
+    int ServiciosFinalizados, IReadOnlyList<CajaReporteOperarioResponse> ProduccionOperarios);
+public sealed record CajaReporteOperarioResponse(int? IdOperario, string Nombre, string Producido,
+    string Comision, int ServiciosFinalizados);
 
 public static class CajaValidacion
 {

@@ -174,6 +174,34 @@ using (var scope = app.Services.CreateScope())
             ON TurnoCancelaciones (IdTurno);
         CREATE INDEX IF NOT EXISTS IX_TurnoCancelaciones_FechaHoraCancelacionUtc_Id
             ON TurnoCancelaciones (FechaHoraCancelacionUtc, Id);
+        CREATE TABLE IF NOT EXISTS PlantillasWhatsAppManual (
+            Id INTEGER NOT NULL CONSTRAINT PK_PlantillasWhatsAppManual PRIMARY KEY AUTOINCREMENT,
+            Tipo TEXT NOT NULL,
+            Contenido TEXT NOT NULL,
+            Activa INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_PlantillasWhatsAppManual_Tipo
+            ON PlantillasWhatsAppManual (Tipo);
+        """);
+    db.Database.ExecuteSqlRaw("""
+        INSERT OR IGNORE INTO PlantillasWhatsAppManual (Tipo, Contenido, Activa)
+        VALUES
+            ('INGRESO', '🚘 *RECEPCIÓN DE VEHÍCULO*
+
+        ¡Hola, {{NombreCliente}}! 👋 Te escribimos de {{NombreAutolavado}}.
+
+        🔖 *Placa:* {{Placa}}
+        🚗 *Marca:* {{Marca}}
+
+        🧽 *Servicios autorizados*
+        {{Servicios}}
+
+        💰 *TOTAL A PAGAR: {{Total}}*
+        🔐 *Código de retiro: {{CodigoRetiro}}*
+
+        ¡Gracias por confiar en nosotros! ✨', 1),
+            ('VEHICULO_LISTO', 'Hola, {{NombreCliente}}. Tu vehículo de placas {{Placa}} está listo para ser recogido.', 1),
+            ('RECORDATORIO_FIN_JORNADA', '¡Hola, {{NombreCliente}}! 😊 Te escribimos de {{NombreAutolavado}}. Nuestra jornada de hoy está por terminar y tu vehículo de placas {{Placa}} aún está con nosotros. Cuando te sea posible, te agradecemos coordinar su recogida hoy. ¡Gracias por confiar en nosotros y que tengas una excelente noche! 🚗✨', 1)
         """);
     db.Database.OpenConnection();
     var hasAbsenceSetting = false;

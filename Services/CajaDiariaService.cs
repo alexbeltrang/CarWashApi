@@ -374,6 +374,37 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         }, cancellationToken);
     }
 
+    public Task<CajaResultadoOperacion> PropinaQrAsync(ClaimsPrincipal actor, int identifier, CajaPropinaRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var amount = CajaValidacion.Dinero(request.Importe);
+        if (request.IdOperario <= 0 || string.IsNullOrWhiteSpace(request.Observaciones) || request.Observaciones.Trim().Length > 200)
+            throw new CajaException(400, "INVALID_COMMAND");
+        var observations = request.Observaciones.Trim();
+        return ExecuteAsync(actor, new(request.IdOperacion, "PROPINA_QR", "caja:" + identifier,
+            new Dictionary<int, long> { [identifier] = request.RevisionEsperada }, Json(request), request.Confirmar), async token =>
+        {
+            if (!await database.Operarios.AnyAsync(row => row.idOperario == request.IdOperario && !row.isDelete, token))
+                throw new CajaException(400, "INVALID_COMMAND");
+            var box = await database.CajaDiaria.SingleAsync(row => row.IdCaja == identifier, token);
+            var tip = new RegistroPropinasOperarios
+            {
+                idCaja = identifier,
+                idOperario = request.IdOperario,
+                fechaRegistro = LocalNow(),
+                valorPropina = amount,
+                observaciones = observations,
+                isDelete = false
+            };
+            database.RegistroPropinasOperarios.Add(tip);
+            box.TotalIngresosTransferencias = checked(box.TotalIngresosTransferencias + amount);
+            await database.SaveChangesAsync(token);
+            var result = Json(new { idPropina = tip.idPropina, idCaja = identifier, idOperario = request.IdOperario,
+                importe = Money(amount), medio = "TRANSFERENCIA" });
+            return new CajaEfecto(201, result, Json(new { idPropina = tip.idPropina }), Json(new { }), result);
+        }, cancellationToken);
+    }
+
     public Task<CajaResultadoOperacion> GastoAsync(ClaimsPrincipal actor, int identifier, CajaGastoRequest request, CancellationToken cancellationToken = default)
     {
         var amount = CajaValidacion.Dinero(request.Importe);
@@ -382,7 +413,8 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         return ExecuteAsync(actor, new(request.IdOperacion, "GASTO", "caja:" + identifier,
             new Dictionary<int, long> { [identifier] = request.RevisionEsperada }, Json(request), request.Confirmar), async token =>
         {
-            await ValidateMediumAsync(request.IdFormaPagoSalida, false, token);
+            var category = await ValidateMediumAsync(request.IdFormaPagoSalida, false, token);
+            if (category != "EFECTIVO") throw new CajaException(400, "INVALID_COMMAND");
             var expense = new GastosCaja { idCaja = identifier, FechaRegistro = LocalNow(), Valor = amount, Concepto = concept,
                 Observaciones = request.Observaciones?.Trim() ?? "", IdFormaPagoSalida = request.IdFormaPagoSalida, DesembolsoConfirmado = true };
             database.GastosCaja.Add(expense);
@@ -398,7 +430,8 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         return ExecuteAsync(actor, new(request.IdOperacion, voucher ? "CORRECCION_VALE" : "CORRECCION_GASTO", (voucher ? "vale:" : "gasto:") + identifier,
             new Dictionary<int, long> { [boxId] = request.RevisionEsperada }, Json(request), request.Confirmar, Administrativa: true, Correccion: true, Motivo: request.Motivo), async cancellation =>
         {
-            await ValidateMediumAsync(request.IdFormaPagoSalida, false, cancellation);
+            var category = await ValidateMediumAsync(request.IdFormaPagoSalida, false, cancellation);
+            if (!voucher && category != "EFECTIVO") throw new CajaException(400, "INVALID_COMMAND");
             JsonElement before;
             if (voucher)
             {
@@ -558,16 +591,61 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
                 .Select(row => (row.IdFormaPagoSalida ?? 0, row.Categoria, row.Importe)));
             var vouchers = Totals(sources.Vales.Where(row => row.IdCaja == sources.IdCaja && row.DesembolsoConfirmado == true)
                 .Select(row => (row.IdFormaPagoSalida ?? 0, row.Categoria, row.Importe)));
+            var tips = sources.Propinas.Where(row => row.IdCaja == sources.IdCaja).Sum(row => Amount(row.Importe));
             decimal Cash(IEnumerable<CajaImporteMedioResponse> rows) => rows.Where(row => row.Categoria == "EFECTIVO").Sum(row => Amount(row.Importe));
             return new(sources.IdCaja, sources.Estado, sources.Revision, sources.ResumenToken, sources.Periodo,
                 sources.Apertura ?? "0", payments, sources.CreditoPendiente ?? "0", expenses, vouchers,
-                Money(checked(Amount(sources.Apertura) + Cash(payments) - Cash(expenses) - Cash(vouchers))),
+                Money(checked(Amount(sources.Apertura) + Cash(payments) - Cash(expenses) - Cash(vouchers) - tips)),
                 sources.DiscrepanciasAcumulados ?? [], sources.FuentesInvalidas,
                 sources.Estado is "ABIERTA" or "EN_REVISION" && sources.FuentesInvalidas.Count == 0
                     && !sources.BloqueoCierrePorCreditoSinReceptora)
-            { ConciliacionTotalFinal = sources.ConciliacionTotalFinal };
+            {
+                ConciliacionTotalFinal = sources.ConciliacionTotalFinal,
+                PropinasTransferencia = Money(tips),
+                PropinasEntregadasEfectivo = Money(tips)
+            };
         }
         catch (OverflowException) { throw new CajaException(503, "INVALID_SOURCE_DATA"); }
+    }
+
+    private async Task<CajaReporteAutolavadoResponse> BuildAutolavadoReportAsync(int boxId,
+        CajaResumenResponse summary, CancellationToken cancellationToken)
+    {
+        var turns = await database.Turnos.AsNoTracking()
+            .Where(turn => turn.idCajaDiaria == boxId && turn.Estado && turn.FechaHoraFin.HasValue)
+            .Select(turn => new { turn.idOperario, turn.Valor, turn.ValorComision })
+            .ToListAsync(cancellationToken);
+        var operatorIds = turns.Where(turn => turn.idOperario.HasValue)
+            .Select(turn => turn.idOperario!.Value).Distinct().ToArray();
+        var operators = operatorIds.Length == 0
+            ? new Dictionary<int, string>()
+            : await database.Operarios.AsNoTracking().Where(item => operatorIds.Contains(item.idOperario))
+                .Select(item => new { item.idOperario, item.Nombres, item.Apellidos })
+                .ToDictionaryAsync(item => item.idOperario,
+                    item => ((item.Nombres ?? "") + " " + (item.Apellidos ?? "")).Trim(), cancellationToken);
+
+        decimal Total(IEnumerable<decimal> amounts) =>
+            amounts.Aggregate(0m, (total, amount) => checked(total + amount));
+        var groupedTurns = turns.GroupBy(turn => turn.idOperario)
+            .Select(group =>
+            {
+                var name = group.Key.HasValue && operators.TryGetValue(group.Key.Value, out var savedName)
+                    && !string.IsNullOrWhiteSpace(savedName)
+                    ? savedName
+                    : group.Key.HasValue ? "Operario #" + group.Key.Value.ToString(CultureInfo.InvariantCulture)
+                    : "Sin operario asignado";
+                return new CajaReporteOperarioResponse(group.Key, name,
+                    Money(Total(group.Select(turn => turn.Valor))),
+                    Money(Total(group.Select(turn => turn.ValorComision))), group.Count());
+            })
+            .OrderBy(item => item.Nombre, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+        return new CajaReporteAutolavadoResponse(summary.CobrosPorMedio,
+            Money(Total(turns.Select(turn => turn.Valor))),
+            Money(Total(turns.Select(turn => turn.ValorComision))),
+            Money(Total(summary.GastosPorMedio.Select(item => Amount(item.Importe)))),
+            Money(Total(summary.ValesPorMedio.Select(item => Amount(item.Importe)))),
+            turns.Count, groupedTurns);
     }
 
     public Task<CajaResultadoOperacion> CerrarAsync(ClaimsPrincipal actor, int identifier, CajaCierreRequest request, CancellationToken cancellationToken = default, bool recierre = false)
@@ -596,7 +674,10 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             var period = summary.Periodo with { Hasta = recierre ? summary.Periodo.Hasta : clock.GetUtcNow() };
             summary = summary with { Periodo = period };
             var snapshot = new CajaSnapshotResponse(1, summary, sources, authorId, author.DisplayName ?? author.UserName,
-                clock.GetUtcNow(), Money(counted), Money(difference), reason, recierre ? control.MotivoRevision : null);
+                clock.GetUtcNow(), Money(counted), Money(difference), reason, recierre ? control.MotivoRevision : null)
+            {
+                ReporteAutolavado = await BuildAutolavadoReportAsync(identifier, summary, token)
+            };
             var closing = new CajaCierre { Id = Guid.NewGuid(), IdCaja = identifier, Version = checked((previous?.Version ?? 0) + 1), IdCierreAnterior = previous?.Id,
                 ConfirmadoPorId = authorId, Responsable = snapshot.Responsable, ConfirmadoEnUtc = snapshot.ConfirmadoEnUtc,
                 RevisionFuentes = summary.Revision, ResumenToken = summary.ResumenToken, PeriodoInicio = box.FechaApertura,
@@ -1055,8 +1136,14 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             var expenses = await ReadRowsAsync("GastosCaja", ["IdGasto", "idCaja", "FechaRegistro", "Valor", "IdFormaPagoSalida", "DesembolsoConfirmado"], transaction, cancellationToken);
             var vouchers = await ReadRowsAsync("valesOperarios", ["IdValeOperario", "idOperario", "idCaja", "FechaRegsitro", "Valor", "IdFormaPagoSalida", "DesembolsoConfirmado", "Descontado", "FechaDescuento"], transaction, cancellationToken);
             var tips = await ReadRowsAsync("RegistroPropinasOperarios", ["idPropina", "idCaja", "idOperario", "fechaRegistro", "valorPropina", "isDelete"], transaction, cancellationToken);
+            var realTips = tips.Where(row => Identifier(row, "idCaja") == identifier
+                && Boolean(row, "isDelete") != true && row["valorPropina"].Tipo == "real").ToArray();
+            var verifiedQrTips = realTips.Length == 0
+                ? new Dictionary<int, VerifiedQrTip>()
+                : await ReadVerifiedQrTipsAsync(identifier, cancellationToken);
             var knownBoxes = boxes.Select(row => Identifier(row, "IdCaja")).ToHashSet();
             var knownTurns = turns.Select(row => Identifier(row, "IdTurno")).ToHashSet();
+            var knownOperators = await database.Operarios.AsNoTracking().Select(row => row.idOperario).ToHashSetAsync(cancellationToken);
             bool UnreceivedCredit(Dictionary<string, RawValue> movement, string? category) => permitirCreditoSinReceptora
                 && movement["IdCaja"].Tipo == "null" && movement["Naturaleza"].Texto == "CREDITO" && category == "CREDITO"
                 && turns.Any(turn => Identifier(turn, "IdTurno") == Identifier(movement, "IdTurno")
@@ -1119,8 +1206,25 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             }
             var expenseRows = Outflows(expenses, "GastosCaja", "IdGasto", "FechaRegistro");
             var voucherRows = Outflows(vouchers, "valesOperarios", "IdValeOperario", "FechaRegsitro");
+            var tipRows = new List<CajaPropinaResponse>();
             foreach (var tip in tips.Where(row => Identifier(row, "idCaja") == identifier && Boolean(row, "isDelete") != true))
-                issues.Add(new("RegistroPropinasOperarios", Identifier(tip, "idPropina"), "CLASIFICACION_NO_SOPORTADA"));
+            {
+                var tipId = Identifier(tip, "idPropina");
+                var operatorId = Identifier(tip, "idOperario");
+                if (Boolean(tip, "isDelete") == null)
+                    issues.Add(new("RegistroPropinasOperarios", tipId, "ESTADO_INVALIDO"));
+                if (tipId <= 0 || !knownBoxes.Contains(identifier))
+                    issues.Add(new("RegistroPropinasOperarios", tipId, "ASIGNACION_NO_VERIFICABLE"));
+                if (operatorId <= 0 || !knownOperators.Contains(operatorId))
+                    issues.Add(new("RegistroPropinasOperarios", tipId, "REFERENCIA_OPERARIO_INVALIDA"));
+                var date = SourceDate(tip, "fechaRegistro", zone, issues, "RegistroPropinasOperarios", tipId);
+                if (date.HasValue && (date < start || date > end))
+                    issues.Add(new("RegistroPropinasOperarios", tipId, "FECHA_FUERA_JORNADA"));
+                decimal? verifiedRealAmount = verifiedQrTips.TryGetValue(tipId, out var proof)
+                    && proof.IdCaja == identifier && proof.IdOperario == operatorId ? proof.Importe : null;
+                var amount = SourceMoney(tip, "valorPropina", issues, "RegistroPropinasOperarios", tipId, true, verifiedRealAmount);
+                tipRows.Add(new(tipId, identifier, operatorId, date, amount));
+            }
             var debt = 0m;
             foreach (var turn in turns.Where(row => Identifier(row, "idCajaDiaria") == identifier || relatedTurns.Contains(Identifier(row, "IdTurno"))))
             {
@@ -1145,14 +1249,16 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             decimal TotalCategory(string category) => rows.Where(row => row.IdCaja == identifier && row.Naturaleza == "COBRO" && row.Categoria == category).Sum(row => Amount(row.Importe));
             var expectedCaches = new Dictionary<string, decimal>
             {
-                ["TotalIngresosEfectivo"] = TotalCategory("EFECTIVO"), ["TotalIngresosTransferencias"] = TotalCategory("TRANSFERENCIA"),
+                ["TotalIngresosEfectivo"] = TotalCategory("EFECTIVO"),
+                ["TotalIngresosTransferencias"] = checked(TotalCategory("TRANSFERENCIA") + tipRows.Sum(row => Amount(row.Importe))),
                 ["TotalIngresosDatafono"] = TotalCategory("DATAFONO"), ["TotalIngresosCredito"] = debt,
                 ["TotalEgresos"] = expenseRows.Where(row => row.IdCaja == identifier && row.DesembolsoConfirmado == true).Sum(row => Amount(row.Importe)),
                 ["TotalValesOperarios"] = voucherRows.Where(row => row.IdCaja == identifier && row.DesembolsoConfirmado == true).Sum(row => Amount(row.Importe))
             };
             expectedCaches["TotalFinal"] = checked(Amount(opening) + TotalCategory("EFECTIVO")
                 - expenseRows.Where(row => row.IdCaja == identifier && row.DesembolsoConfirmado == true && row.Categoria == "EFECTIVO").Sum(row => Amount(row.Importe))
-                - voucherRows.Where(row => row.IdCaja == identifier && row.DesembolsoConfirmado == true && row.Categoria == "EFECTIVO").Sum(row => Amount(row.Importe)));
+                - voucherRows.Where(row => row.IdCaja == identifier && row.DesembolsoConfirmado == true && row.Categoria == "EFECTIVO").Sum(row => Amount(row.Importe))
+                - tipRows.Sum(row => Amount(row.Importe)));
             foreach (var cache in expectedCaches)
                 if (!decimal.TryParse(box[cache.Key].Texto, NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var cached) || cached != cache.Value)
                     warnings.Add(cache.Key);
@@ -1166,6 +1272,7 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
                 new(start, end, zone.Id), opening, media, rows.OrderBy(row => row.Id).ToArray(), expenseRows, voucherRows,
                 issues.Distinct().OrderBy(row => row.Fuente, StringComparer.Ordinal).ThenBy(row => row.Id).ThenBy(row => row.Codigo, StringComparer.Ordinal).ToArray(), Money(debt), warnings)
             {
+                Propinas = tipRows.OrderBy(row => row.Id).ToArray(),
                 ConciliacionTotalFinal = permitirCreditoSinReceptora
                     ? ReconcileTotalFinal(box["TotalFinal"], issues.Count == 0 ? Money(expectedCaches["TotalFinal"]) : null) : null,
                 BloqueoCierrePorCreditoSinReceptora = permitirCreditoSinReceptora
@@ -1233,13 +1340,70 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         int.TryParse(row[column].Texto, NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0 ? value : 0;
     private static bool? Boolean(Dictionary<string, RawValue> row, string column) => row[column].Texto switch { "0" => false, "1" => true, _ => null };
 
+    private async Task<Dictionary<int, VerifiedQrTip>> ReadVerifiedQrTipsAsync(int identifier, CancellationToken token)
+    {
+        var objective = "caja:" + identifier;
+        var operations = await database.CajaOperaciones.AsNoTracking()
+            .Where(row => row.Tipo == "PROPINA_QR" && row.Objetivo == objective && row.HttpStatus == 201)
+            .Select(row => new { row.IdOperacion, row.ResultadoJson })
+            .ToListAsync(token);
+        var verified = new Dictionary<int, VerifiedQrTip>();
+        var ambiguous = new HashSet<int>();
+        foreach (var operation in operations)
+        {
+            if (!TryReadVerifiedQrTip(operation.IdOperacion, operation.ResultadoJson, identifier, out var tip))
+                continue;
+            if (ambiguous.Contains(tip.Id)) continue;
+            if (verified.TryAdd(tip.Id, tip)) continue;
+            verified.Remove(tip.Id);
+            ambiguous.Add(tip.Id);
+        }
+        return verified;
+    }
+
+    private static bool TryReadVerifiedQrTip(Guid operationId, string resultJson, int identifier, out VerifiedQrTip tip)
+    {
+        tip = default;
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            var root = document.RootElement;
+            if (!root.TryGetProperty("idOperacion", out var recordedOperation)
+                || !recordedOperation.TryGetGuid(out var recordedId) || recordedId != operationId
+                || !root.TryGetProperty("httpStatus", out var recordedStatus)
+                || !recordedStatus.TryGetInt32(out var status) || status != 201
+                || !root.TryGetProperty("resultado", out var result) || result.ValueKind != JsonValueKind.Object
+                || !result.TryGetProperty("idPropina", out var recordedTip)
+                || !recordedTip.TryGetInt32(out var tipId) || tipId <= 0
+                || !result.TryGetProperty("idCaja", out var recordedBox)
+                || !recordedBox.TryGetInt32(out var boxId) || boxId != identifier
+                || !result.TryGetProperty("idOperario", out var recordedOperator)
+                || !recordedOperator.TryGetInt32(out var operatorId) || operatorId <= 0
+                || !result.TryGetProperty("medio", out var medium)
+                || medium.ValueKind != JsonValueKind.String || medium.GetString() != "TRANSFERENCIA"
+                || !result.TryGetProperty("importe", out var recordedAmount)
+                || recordedAmount.ValueKind != JsonValueKind.String)
+                return false;
+
+            decimal amount;
+            try { amount = CajaValidacion.Dinero(recordedAmount.GetString()); }
+            catch (CajaException) { return false; }
+            tip = new(tipId, boxId, operatorId, amount);
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
     private static string? SourceMoney(Dictionary<string, RawValue> row, string column, List<CajaFuenteInvalida> issues,
-        string source, int id, bool zero = false)
+        string source, int id, bool zero = false, decimal? verifiedRealAmount = null)
     {
         var raw = row[column];
-        if (raw.Tipo is "text" or "integer" && raw.Texto is { Length: > 0 and <= 60 } text
+        var supportedType = raw.Tipo is "text" or "integer"
+            || raw.Tipo == "real" && verifiedRealAmount.HasValue;
+        if (supportedType && raw.Texto is { Length: > 0 and <= 60 } text
             && System.Text.RegularExpressions.Regex.IsMatch(text, @"^(0|[1-9][0-9]*)(\.[0-9]+)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)
             && decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount)
+            && (raw.Tipo != "real" || amount == verifiedRealAmount!.Value)
             && (zero ? amount >= 0 : amount > 0)
             && amount.ToString("0.############################", CultureInfo.InvariantCulture) == (text.Contains('.') ? text.TrimEnd('0').TrimEnd('.') : text))
             return amount.ToString(CultureInfo.InvariantCulture);
@@ -1278,6 +1442,7 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
     }
 
     private sealed record RawValue(string? Texto, string Tipo);
+    private readonly record struct VerifiedQrTip(int Id, int IdCaja, int IdOperario, decimal Importe);
 
     private async Task<CajaControl> ValidateWriteAsync(int identifier, long revision, bool correction, CancellationToken cancellationToken, bool reopening = false)
     {
