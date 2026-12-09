@@ -1,13 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
+using Carwash.Printing.Contracts;
 using Carwash.API.DTOs;
 
 namespace Carwash.API.Services;
 
 public static class ReceiptPrintLayout
 {
-    private const string SnapshotPrefix = "CARWASH-RECEIPT-1\n";
-    public const string InvoicePrefix = "CARWASH-INVOICE-1\n";
+    private const string SnapshotPrefix = PrintPayloadReader.ReceiptPrefix;
+    public const string InvoicePrefix = PrintPayloadReader.InvoicePrefix;
 
     public static string Text(ComprobanteRetiroDto receipt, EmpresaDto? company = null)
     {
@@ -46,15 +47,7 @@ public static class ReceiptPrintLayout
 
     public static string Snapshot(FacturaDto invoice) => InvoicePrefix + JsonSerializer.Serialize(
         new ReceiptPrintSnapshot(1, invoice.Texto, invoice.Empresa.LogoBase64, invoice.Id.ToString("D")));
-    public static bool IsInvoice(string payload) => payload.StartsWith(InvoicePrefix, StringComparison.Ordinal);
+    public static bool IsInvoice(string payload) => PrintPayloadReader.IsInvoice(payload);
 
-    public static ReceiptPrintSnapshot ReadSnapshot(string payload)
-    {
-        var prefix = IsInvoice(payload) ? InvoicePrefix : SnapshotPrefix;
-        if (!payload.StartsWith(prefix, StringComparison.Ordinal)) return new(1, payload, null);
-        var result = JsonSerializer.Deserialize<ReceiptPrintSnapshot>(payload[prefix.Length..]);
-        return result is { Version: 1, Texto.Length: > 0 } ? result : throw new IOException("PRINT_SNAPSHOT_INVALID");
-    }
+    public static ReceiptPrintSnapshot ReadSnapshot(string payload) => PrintPayloadReader.ReadSnapshot(payload);
 }
-
-public sealed record ReceiptPrintSnapshot(int Version, string Texto, string? LogoBase64, string? DocumentId = null);

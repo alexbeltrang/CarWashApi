@@ -30,6 +30,7 @@
         public DbSet<PlantillaWhatsAppManual> PlantillasWhatsAppManual { get; set; }
         public DbSet<ComprobanteRetiro> ComprobantesRetiro { get; set; }
         public DbSet<ImpresionComprobante> ImpresionesComprobante { get; set; }
+        public DbSet<AgenteImpresion> AgentesImpresion { get; set; }
         public DbSet<Empresa> Empresas { get; set; }
         public DbSet<ConfiguracionFacturacion> ConfiguracionFacturacion { get; set; }
         public DbSet<Factura> Facturas { get; set; }
@@ -136,6 +137,10 @@
                 .HasIndex(receipt => receipt.Codigo)
                 .IsUnique();
             modelBuilder.Entity<ImpresionComprobante>().HasIndex(job => new { job.IdTurno, job.CreadoEn });
+            modelBuilder.Entity<AgenteImpresion>().ToTable("AgentesImpresion");
+            modelBuilder.Entity<AgenteImpresion>().HasIndex(agent => agent.TokenHash).IsUnique();
+            modelBuilder.Entity<ImpresionComprobante>()
+                .HasIndex(job => new { job.AgenteId, job.SesionAgenteId, job.ClaimRequestId }).IsUnique();
 
             modelBuilder.Entity<CajaControl>(entity =>
             {

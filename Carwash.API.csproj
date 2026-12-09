@@ -7,11 +7,19 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="Carwash.Printing.Contracts\Carwash.Printing.Contracts.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.14" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.14" />
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.4.1-pre1" />
     <PackageReference Include="System.Drawing.Common" Version="9.0.14" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.1.7" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Carwash.Printing.Contracts\**\*.cs" />
+    <Compile Remove="Carwash.Printing.Windows\**\*.cs" />
+    <Compile Remove="Carwash.PrintAgent\**\*.cs" />
+    <Compile Remove="Carwash.PrintAgent.Setup\**\*.cs" />
   </ItemGroup>
 
 </Project>
