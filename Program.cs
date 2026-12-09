@@ -21,11 +21,17 @@ builder.Services.AddOptions<Carwash.API.Configuration.SessionOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<ApiSessionStore>();
 builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
-    .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
+    .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { })
+    .AddScheme<AuthenticationSchemeOptions, PrintAgentAuthenticationHandler>(PrintAgentAuthenticationHandler.SchemeName, _ => { });
 builder.Services.AddScoped<IAuthorizationHandler, AdministradorAuthorizationHandler>();
-builder.Services.AddAuthorization(options => options.AddPolicy(AdministradorAuthorizationHandler.PolicyName, policy =>
-    policy.AddAuthenticationSchemes(SessionAuthenticationHandler.SchemeName).RequireAuthenticatedUser()
-        .AddRequirements(new AdministradorRequirement())));
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(AdministradorAuthorizationHandler.PolicyName, policy =>
+        policy.AddAuthenticationSchemes(SessionAuthenticationHandler.SchemeName).RequireAuthenticatedUser()
+            .AddRequirements(new AdministradorRequirement()));
+    options.AddPolicy(PrintAgentAuthenticationHandler.PolicyName, policy =>
+        policy.AddAuthenticationSchemes(PrintAgentAuthenticationHandler.SchemeName).RequireAuthenticatedUser());
+});
 builder.Services.AddOptions<WhatsAppOptions>()
     .Bind(builder.Configuration.GetSection(WhatsAppOptions.SectionName));
 builder.Services.AddOptions<EmailOptions>()
@@ -49,7 +55,9 @@ if (OperatingSystem.IsWindows()) builder.Services.AddSingleton<IReceiptPrinter, 
 else builder.Services.AddSingleton<IReceiptPrinter, UnavailableReceiptPrinter>();
 builder.Services.AddScoped<ImpresionComprobantesService>();
 builder.Services.AddScoped<IImpresionComprobantesService>(services => services.GetRequiredService<ImpresionComprobantesService>());
-builder.Services.AddHostedService<ReceiptPrintWorker>();
+builder.Services.AddScoped<PrintAgentSchemaInitializer>();
+builder.Services.AddScoped<PrintAgentCredentialService>();
+builder.Services.AddScoped<PrintAgentQueueService>();
 builder.Services.AddScoped<IEmailClient, SmtpEmailClient>();
 builder.Services.AddScoped<ReporteVentasService>();
 builder.Services.AddScoped<IFormaPagoAdministracionService, FormaPagoAdministracionService>();
@@ -65,7 +73,20 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 // Swagger
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.OpenApiSecurityScheme
+    {
+        Type = Microsoft.OpenApi.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        Description = "Token devuelto por POST /api/Auth/login para rutas de usuario/admin, o credencial del agente para rutas /api/print-agent."
+    });
+    options.AddSecurityRequirement(document => new Microsoft.OpenApi.OpenApiSecurityRequirement
+    {
+        [new Microsoft.OpenApi.OpenApiSecuritySchemeReference("Bearer", document)] = []
+    });
+    options.OperationFilter<SwaggerAllowAnonymousOperationFilter>();
+});
 
 var app = builder.Build();
 
@@ -121,10 +142,24 @@ using (var scope = app.Services.CreateScope())
             Texto TEXT NOT NULL,
             CreadoEn TEXT NOT NULL,
             ActualizadoEn TEXT NOT NULL,
-            ErrorCodigo TEXT NULL
+            ErrorCodigo TEXT NULL,
+            AgenteId TEXT NULL,
+            SesionAgenteId TEXT NULL,
+            ClaimRequestId TEXT NULL,
+            ClaimedAt TEXT NULL
         );
         CREATE INDEX IF NOT EXISTS IX_ImpresionesComprobante_IdTurno_CreadoEn
             ON ImpresionesComprobante (IdTurno, CreadoEn);
+        CREATE TABLE IF NOT EXISTS AgentesImpresion (
+            Id TEXT NOT NULL CONSTRAINT PK_AgentesImpresion PRIMARY KEY,
+            Nombre TEXT NOT NULL,
+            TokenHash TEXT NOT NULL,
+            CreadoEn TEXT NOT NULL,
+            RevocadoEn TEXT NULL,
+            UltimaConexionEn TEXT NULL,
+            SesionActualId TEXT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_AgentesImpresion_TokenHash ON AgentesImpresion (TokenHash);
         CREATE TABLE IF NOT EXISTS ServicioCancelaciones (
             Id INTEGER NOT NULL CONSTRAINT PK_ServicioCancelaciones PRIMARY KEY AUTOINCREMENT,
             IdTurnoServicio INTEGER NOT NULL,
@@ -185,6 +220,7 @@ using (var scope = app.Services.CreateScope())
         CREATE UNIQUE INDEX IF NOT EXISTS IX_PlantillasWhatsAppManual_Tipo
             ON PlantillasWhatsAppManual (Tipo);
         """);
+    await scope.ServiceProvider.GetRequiredService<PrintAgentSchemaInitializer>().InitializeAsync();
     db.Database.ExecuteSqlRaw("""
         INSERT OR IGNORE INTO PlantillasWhatsAppManual (Tipo, Contenido, Activa)
         VALUES

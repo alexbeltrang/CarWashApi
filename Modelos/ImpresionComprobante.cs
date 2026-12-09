@@ -14,4 +14,8 @@ public sealed class ImpresionComprobante
     public DateTime CreadoEn { get; set; }
     public DateTime ActualizadoEn { get; set; }
     public string? ErrorCodigo { get; set; }
+    public string? AgenteId { get; set; }
+    public string? SesionAgenteId { get; set; }
+    public string? ClaimRequestId { get; set; }
+    public DateTime? ClaimedAt { get; set; }
 }

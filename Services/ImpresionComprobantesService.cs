@@ -80,9 +80,7 @@ public sealed class ImpresionComprobantesService(AppDbContext context, RetiroVeh
     {
         var key = request.SolicitudId.ToString("D");
         var now = clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
-        string printerName;
-        try { printerName = printer.GetDefaultPrinterName(); }
-        catch (PrinterUnavailableException) { throw new RetiroException(503, "PRINTER_UNAVAILABLE"); }
+        const string printerName = "LOCAL_AGENT";
         await context.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO ImpresionesComprobante (SolicitudId, IdTurno, AnchoMm, SolicitadoPor, Impresora, Estado, Texto, CreadoEn, ActualizadoEn)
             SELECT {key}, {idTurno}, {request.AnchoMm}, {userId}, {printerName}, 'PENDING', {text}, {now}, {now}

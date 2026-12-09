@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Carwash.Printing.Contracts\Carwash.Printing.Contracts.csproj" />
+    <ProjectReference Include="..\Carwash.Printing.Windows\Carwash.Printing.Windows.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="9.0.18" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="9.0.18" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="9.0.18" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.14" />
+  </ItemGroup>
+</Project>

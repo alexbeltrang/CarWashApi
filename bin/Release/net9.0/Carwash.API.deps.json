@@ -8,6 +8,7 @@
     ".NETCoreApp,Version=v9.0": {
       "Carwash.API/1.0.0": {
         "dependencies": {
+          "Carwash.Printing.Contracts": "1.0.0",
           "Microsoft.EntityFrameworkCore": "9.0.14",
           "Microsoft.EntityFrameworkCore.Sqlite": "9.0.14",
           "SQLitePCLRaw.lib.e_sqlite3": "3.53.4.1-pre1",
@@ -460,6 +461,14 @@
             "fileVersion": "9.0.1426.11904"
           }
         }
+      },
+      "Carwash.Printing.Contracts/1.0.0": {
+        "runtime": {
+          "Carwash.Printing.Contracts.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
       }
     }
   },
@@ -657,6 +666,11 @@
       "sha512": "sha512-ecVymtwnnc5Qaz1KruQJAhcYbklYF+5wfKLRcbYaX53fCdIZb8NmXbiJlft6L7GNyw6Xv1z1KAB8Dwi7WagsYg==",
       "path": "system.drawing.common/9.0.14",
       "hashPath": "system.drawing.common.9.0.14.nupkg.sha512"
+    },
+    "Carwash.Printing.Contracts/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
     }
   }
 }
