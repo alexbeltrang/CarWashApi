@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -25,6 +26,24 @@ public sealed record CajaPropinaRequest(Guid IdOperacion, bool Confirmar, long R
     string Importe, int IdOperario, string Observaciones);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CajaOperarioRequest(Guid IdOperacion, bool Confirmar, int IdCaja, long RevisionEsperada, int? IdOperario, bool Liberar);
+/// <summary>Registers a mobile vehicle intake and all selected services as one idempotent operation.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RegistrarIngresoMovilRequest
+{
+    [Required] public Guid IdOperacion { get; init; }
+    public bool Confirmar { get; init; }
+    [Range(1, int.MaxValue)] public int IdCaja { get; init; }
+    [Required] public string Placa { get; init; } = string.Empty;
+    public string? NombreCliente { get; init; }
+    public string? NumeroCelular { get; init; }
+    public string? CorreoElectronico { get; init; }
+    public string? Marca { get; init; }
+    public string? Observaciones { get; init; }
+    [Range(1, int.MaxValue)] public int IdTipoVehiculo { get; init; }
+    public decimal Valor { get; init; }
+    public decimal ValorBaseComision { get; init; }
+    [MinLength(1)] public int[] IdServicios { get; init; } = [];
+}
 /// <summary>Actualiza datos y servicios de un ingreso en proceso con revision de caja e idempotencia.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CajaEntradaRequest(Guid IdOperacion, bool Confirmar, int IdCaja, long RevisionEsperada,

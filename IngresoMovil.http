@@ -1,0 +1,28 @@
+@baseUrl = http://localhost:5197
+@token = replace-with-a-session-token
+@operationId = {{$guid}}
+
+### Register one mobile intake and all its services atomically
+POST {{baseUrl}}/api/Turnos/RegistrarIngresoMovil
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "idOperacion": "{{operationId}}",
+  "confirmar": true,
+  "idCaja": 50,
+  "placa": "ABC123",
+  "nombreCliente": "CLIENTE DE PRUEBA",
+  "numeroCelular": "",
+  "correoElectronico": "",
+  "marca": "",
+  "observaciones": "",
+  "idTipoVehiculo": 1,
+  "valor": 30000,
+  "valorBaseComision": 20000,
+  "idServicios": [1, 2]
+}
+
+### Verify the operation after an uncertain response
+GET {{baseUrl}}/api/CajaDiaria/operaciones/{{operationId}}
+Authorization: Bearer {{token}}

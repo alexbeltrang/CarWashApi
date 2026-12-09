@@ -1,0 +1,33 @@
+@baseUrl = http://localhost:5197
+@adminToken = {{adminToken}}
+
+### List all vehicle types, including inactive records
+GET {{baseUrl}}/api/TipoVehiculo/Administracion
+Authorization: Bearer {{adminToken}}
+
+### Get a vehicle type
+GET {{baseUrl}}/api/TipoVehiculo/Administracion/1
+Authorization: Bearer {{adminToken}}
+
+### Create a vehicle type
+POST {{baseUrl}}/api/TipoVehiculo/Administracion
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "nombre": "Camioneta"
+}
+
+### Rename and reactivate a vehicle type
+PUT {{baseUrl}}/api/TipoVehiculo/Administracion/1
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "nombre": "Automoviles",
+  "isDelete": false
+}
+
+### Soft-delete a vehicle type
+DELETE {{baseUrl}}/api/TipoVehiculo/Administracion/1
+Authorization: Bearer {{adminToken}}

@@ -1,0 +1,40 @@
+@baseUrl = http://localhost:5197
+@token = replace-with-administrator-session-token
+
+### Existing catalog for legacy clients
+GET {{baseUrl}}/api/FormaPago/GetAll
+
+### Administrative catalog
+GET {{baseUrl}}/api/FormaPago/Administracion
+Authorization: Bearer {{token}}
+
+### Administrative item
+GET {{baseUrl}}/api/FormaPago/Administracion/1
+Authorization: Bearer {{token}}
+
+### Add a missing standard category
+POST {{baseUrl}}/api/FormaPago/Administracion
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Datafono"
+}
+
+### Duplicate category returns 409 Conflict
+POST {{baseUrl}}/api/FormaPago/Administracion
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Efectivo"
+}
+
+### Unsupported category returns 400 Bad Request
+POST {{baseUrl}}/api/FormaPago/Administracion
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "nombre": "Otro"
+}

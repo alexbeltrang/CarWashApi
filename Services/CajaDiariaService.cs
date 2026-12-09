@@ -15,7 +15,7 @@ namespace Carwash.API.Services;
 
 public sealed record CajaEscritura(Guid IdOperacion, string Tipo, string Objetivo,
     IReadOnlyDictionary<int, long> RevisionesEsperadas, JsonElement Payload, bool Confirmar,
-    bool Administrativa = false, bool Correccion = false, string? Motivo = null);
+    bool Administrativa = false, bool Correccion = false, string? Motivo = null, int? CajaRevisionActualId = null);
 public sealed record CajaEfecto(int HttpStatus, JsonElement Resultado, JsonElement Identificadores,
     JsonElement Antes, JsonElement Despues, string? Motivo = null);
 
@@ -33,7 +33,9 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         if (command.IdOperacion == Guid.Empty || !command.Confirmar || string.IsNullOrWhiteSpace(command.Tipo)
             || string.IsNullOrWhiteSpace(command.Objetivo) || command.RevisionesEsperadas == null
             || command.RevisionesEsperadas.Any(pair => pair.Key <= 0 || pair.Value < 0)
-            || (command.RevisionesEsperadas.Count == 0 && command.Tipo != "APERTURA"))
+            || (command.RevisionesEsperadas.Count == 0 && command.Tipo != "APERTURA" && command.CajaRevisionActualId is null)
+            || command.CajaRevisionActualId is <= 0
+            || (command.CajaRevisionActualId.HasValue && command.RevisionesEsperadas.Count != 0))
             throw new CajaException(400, "INVALID_COMMAND");
         var reason = command.Administrativa || command.Correccion ? CajaValidacion.Motivo(command.Motivo) : command.Motivo?.Trim();
         var hash = Fingerprint(JsonSerializer.SerializeToElement(new
@@ -55,8 +57,17 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
             }
             if (await database.CajaDiaria.CountAsync(row => row.Estado, cancellationToken) > 1)
                 throw new CajaException(409, "MULTIPLE_CAJAS_ACTIVAS");
+            var expectedRevisions = command.RevisionesEsperadas;
+            if (command.CajaRevisionActualId is int currentBoxId)
+            {
+                var currentRevision = await database.CajaControl.AsNoTracking()
+                    .Where(row => row.IdCaja == currentBoxId)
+                    .Select(row => (long?)row.Revision)
+                    .SingleOrDefaultAsync(cancellationToken) ?? 0;
+                expectedRevisions = new Dictionary<int, long> { [currentBoxId] = currentRevision };
+            }
             var controls = new List<CajaControl>();
-            foreach (var expected in command.RevisionesEsperadas.OrderBy(pair => pair.Key))
+            foreach (var expected in expectedRevisions.OrderBy(pair => pair.Key))
                 controls.Add(await ValidateWriteAsync(expected.Key, expected.Value, command.Correccion, cancellationToken, command.Tipo == "REAPERTURA"));
             var change = await effect(cancellationToken);
             if (change.HttpStatus is < 200 or >= 300) throw new InvalidOperationException("CAJA_EFFECT_NOT_CONFIRMED");
@@ -820,6 +831,112 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
         }, cancellationToken);
     }
 
+    public Task<CajaResultadoOperacion> RegistrarIngresoMovilAsync(
+        ClaimsPrincipal actor,
+        RegistrarIngresoMovilRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request.IdOperacion == Guid.Empty || !request.Confirmar || request.IdCaja <= 0
+            || string.IsNullOrWhiteSpace(request.Placa) || request.IdTipoVehiculo <= 0
+            || request.Valor < 0 || request.ValorBaseComision < 0
+            || request.IdServicios is null || request.IdServicios.Length == 0
+            || request.IdServicios.Any(identifier => identifier <= 0)
+            || request.IdServicios.Distinct().Count() != request.IdServicios.Length)
+            throw new CajaException(400, "INVALID_COMMAND");
+
+        var serviceIds = request.IdServicios.Order().ToArray();
+        var plate = request.Placa.Trim().ToUpperInvariant();
+        if (plate.Length == 0) throw new CajaException(400, "INVALID_COMMAND");
+
+        return ExecuteAsync(actor, new CajaEscritura(
+            request.IdOperacion,
+            "REGISTRO_INGRESO_MOVIL",
+            $"caja:{request.IdCaja}:ingreso",
+            new Dictionary<int, long>(),
+            Json(request),
+            request.Confirmar,
+            CajaRevisionActualId: request.IdCaja), async token =>
+        {
+            if (!await database.TipoVehiculo.AnyAsync(
+                    row => row.IdTipoVehiculo == request.IdTipoVehiculo && !row.IsDelete, token))
+                throw new CajaException(409, "SERVICE_NOT_AVAILABLE");
+
+            var availableServiceIds = await (
+                from price in database.PrecioServicioVehiculo
+                join service in database.Servicios on price.idServicio equals service.idServicio
+                where price.IdTipoVehiculo == request.IdTipoVehiculo
+                    && serviceIds.Contains(price.idServicio)
+                    && !service.IsDelete
+                select price.idServicio)
+                .Distinct()
+                .ToListAsync(token);
+            if (!availableServiceIds.Order().SequenceEqual(serviceIds))
+                throw new CajaException(409, "SERVICE_NOT_AVAILABLE");
+
+            var enteredAt = LocalNow();
+            var date = enteredAt.Date;
+            var endDate = date.AddDays(1);
+            var dailyRows = await database.TurnosDiarios
+                .Where(row => row.Fecha >= date && row.Fecha < endDate)
+                .ToListAsync(token);
+            if (dailyRows.Count > 1)
+                throw new CajaException(409, "DAILY_SEQUENCE_CONFLICT");
+
+            var daily = dailyRows.SingleOrDefault();
+            var previousSequence = daily?.Consecutivo ?? 0;
+            if (previousSequence < 0 || previousSequence == int.MaxValue)
+                throw new CajaException(409, "DAILY_SEQUENCE_INVALID");
+            var nextSequence = previousSequence + 1;
+            var turnNumber = $"T-{date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}-{nextSequence.ToString("D3", CultureInfo.InvariantCulture)}";
+            if (await database.Turnos.AsNoTracking().AnyAsync(row => row.NumeroTurno == turnNumber, token))
+                throw new CajaException(409, "TURN_NUMBER_CONFLICT");
+
+            if (daily is null)
+            {
+                database.TurnosDiarios.Add(new TurnosDiarios { Fecha = date, Consecutivo = nextSequence });
+            }
+            else
+            {
+                daily.Consecutivo = nextSequence;
+            }
+
+            var turn = new Turnos
+            {
+                NumeroTurno = turnNumber,
+                NombreCliente = request.NombreCliente?.Trim().ToUpperInvariant(),
+                NumeroCelular = request.NumeroCelular?.Trim(),
+                CorreoElectronico = request.CorreoElectronico?.Trim(),
+                Placa = plate,
+                FechaHoraIngreso = enteredAt,
+                Marca = request.Marca?.Trim().ToUpperInvariant(),
+                NumeroOrden = "0",
+                Valor = request.Valor,
+                ValorBaseComision = request.ValorBaseComision,
+                Observaciones = request.Observaciones?.Trim().ToUpperInvariant(),
+                IdTipoVehiculo = request.IdTipoVehiculo,
+                idCajaDiaria = request.IdCaja,
+            };
+            database.Turnos.Add(turn);
+            await database.SaveChangesAsync(token);
+
+            database.TurnoServicios.AddRange(serviceIds.Select(serviceId => new TurnoServicios
+            {
+                IdTurno = turn.IdTurno,
+                idServicios = serviceId,
+                IsDeleted = false,
+            }));
+            await database.SaveChangesAsync(token);
+
+            var result = Json(new { idTurno = turn.IdTurno, numeroTurno = turnNumber });
+            return new CajaEfecto(
+                StatusCodes.Status201Created,
+                result,
+                Json(new { idTurno = turn.IdTurno }),
+                Json(new { }),
+                Json(new { idTurno = turn.IdTurno, idCaja = request.IdCaja, numeroTurno = turnNumber, idServicios = serviceIds }));
+        }, cancellationToken);
+    }
+
     public Task<CajaResultadoOperacion> ActualizarEntradaAsync(ClaimsPrincipal actor, int identifier,
         CajaEntradaRequest request, CancellationToken cancellationToken = default)
     {
@@ -1424,11 +1541,7 @@ public sealed class CajaDiariaService(AppDbContext database, TimeProvider clock,
     }
 
     private static string Category(string? name)
-    {
-        var normalized = new string((name ?? "").Normalize(System.Text.NormalizationForm.FormD)
-            .Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark).ToArray()).Trim().ToUpperInvariant();
-        return normalized switch { "EFECTIVO" => "EFECTIVO", "TRANSFERENCIA" or "TRANSFERENCIAS" => "TRANSFERENCIA", "DATAFONO" => "DATAFONO", "CREDITO" => "CREDITO", _ => "" };
-    }
+        => FormaPagoCategorias.CodigoContable(name);
 
     private TimeZoneInfo BusinessZone()
     {

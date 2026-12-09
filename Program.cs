@@ -52,6 +52,8 @@ builder.Services.AddScoped<IImpresionComprobantesService>(services => services.G
 builder.Services.AddHostedService<ReceiptPrintWorker>();
 builder.Services.AddScoped<IEmailClient, SmtpEmailClient>();
 builder.Services.AddScoped<ReporteVentasService>();
+builder.Services.AddScoped<IFormaPagoAdministracionService, FormaPagoAdministracionService>();
+builder.Services.AddScoped<ITipoVehiculoAdministracionService, TipoVehiculoAdministracionService>();
 builder.Services.AddScoped<CajaSchemaInitializer>();
 builder.Services.AddScoped<OperarioComisionesSchemaInitializer>();
 builder.Services.AddScoped<CajaDiariaService>();

@@ -127,6 +127,26 @@ namespace Carwash.API.Controllers
             catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
         }
 
+        /// <summary>Registers a mobile intake and all selected services atomically.</summary>
+        [HttpPost("RegistrarIngresoMovil")]
+        [Authorize]
+        [ProducesResponseType(typeof(CajaResultadoOperacion), StatusCodes.Status201Created)]
+        [ProducesResponseType(typeof(CajaErrorResponse), StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(typeof(CajaErrorResponse), StatusCodes.Status409Conflict)]
+        public async Task<ActionResult<CajaResultadoOperacion>> RegistrarIngresoMovil(
+            [FromBody] RegistrarIngresoMovilRequest request,
+            CancellationToken cancellationToken)
+        {
+            Response.Headers.CacheControl = "no-store";
+            try
+            {
+                var result = await _caja.RegistrarIngresoMovilAsync(User, request, cancellationToken);
+                var turnId = result.Resultado.GetProperty("idTurno").GetInt32();
+                return CreatedAtAction(nameof(GetById), new { id = turnId }, result);
+            }
+            catch (CajaException error) { return CajaHttp.Error(HttpContext, error.Status, error.Code, error.Errors); }
+        }
+
         // PUT: api/Turnos/5
         [HttpPut("ActualizarTurno/{id}")]
         [Authorize]
