@@ -618,6 +618,7 @@ namespace Carwash.API.Controllers
                     where t.Estado == false
                        && t.OperadorOcupado == true
                        && t.FechaHoraAsignacionOperario != null
+                       && !_context.TurnoCancelaciones.Any(cancelled => cancelled.IdTurno == t.IdTurno)
                     select new
                     {
                         NombreOperador = (o.Nombres ?? "") + " " + (o.Apellidos ?? ""),
